@@ -42,6 +42,8 @@ The app only hears what arrives at its capture device. Send the output of the pr
 3. In the app, open [설정] (Settings) and choose `CABLE Output` as the capture endpoint.
 4. Press [통역 시작] (Start).
 
+If VB-CABLE is installed, the app asks on startup whether to set the Windows default output to `CABLE Input`. If you agree, you can skip steps 2 and 3: all PC sound is routed to the interpreter, and your original speaker is restored when you close the app. In this state, the `둘 다` (both) output mode plays the sound through your original speaker. Programs with their own device settings, such as Teams, follow along only if their speaker is set to the default device.
+
 Your own voice from the microphone does not go to the virtual audio device, so it does not appear in the captions.
 
 ## Using the window
@@ -65,6 +67,16 @@ To listen and read at the same time, set the output to `둘 다` and choose a re
 | Whisper | Yes | No | GGML model file | Runs entirely on your PC. |
 | Compare mode | Both engines side by side | No | Both key and model | Also shows per-engine latency and drop counters. |
 
+### Verification status
+
+| Engine | Status |
+|---|---|
+| Soniox | Verified in real use. This is the recommended engine for now. |
+| Whisper | Implemented and selectable, but not yet verified in real use. Verification is planned. |
+| Cohere Transcribe | Listed in the engine menu by name only and cannot be selected. Support is planned after verification. |
+
+Compare mode uses Whisper, so it is also pending verification.
+
 - **Soniox**: open [설정] > Soniox, enter the API key, and press [저장] (Save). The key is stored only in Windows Credential Manager and is never shown again after saving. Check your usage and charges in the Soniox console.
 - **Whisper**: download a GGML model file (`.bin`) yourself and select it under [설정] > Whisper > [찾아보기…] (Browse). The app never downloads models on its own.
 
@@ -72,7 +84,7 @@ To listen and read at the same time, set the output to `둘 다` and choose a re
 
 - With the Soniox engine, captured audio is sent to Soniox servers. The status bar always shows whether audio is being sent externally while a session is running. Make sure you are allowed to send the meeting content to an external service.
 - Settings are saved in `%AppData%\TLI\settings.json`. The API key is not stored in that file.
-- The app does not change any system audio settings.
+- On startup the app asks whether to change the audio settings. If you agree, it sets the Windows default output to `CABLE Input` and restores the original device when you close the app. If you decline, it does not change any system audio settings.
 
 ## Repository layout
 
@@ -84,7 +96,8 @@ To listen and read at the same time, set the output to `둘 다` and choose a re
 | `tests/` | Unit tests. They run without real audio devices or network access. |
 ## Known limitations
 
-- The unit tests pass, but long-running stability in real meetings and Soniox reconnection behavior have not been verified enough.
+- Soniox is the only engine verified in real use. Whisper and Cohere Transcribe are planned for later verification.
+- Long-running stability in real meetings and Soniox reconnection behavior have not been verified enough.
 - Changing a language during a session reconnects the engine, so captions can pause for a few seconds.
 - The compare mode screen has no language combos. Change the source language hint in [설정].
 - The Whisper engine does not provide translation.
