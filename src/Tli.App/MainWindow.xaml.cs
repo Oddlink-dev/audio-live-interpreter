@@ -643,14 +643,15 @@ public partial class MainWindow : Window
     /// </summary>
     private void OfferAudioRouting()
     {
-        var cable = DefaultOutputSwitch.FindByName(_devices.ListRender(), "CABLE Input");
-        if (cable is null)
+        var cables = DefaultOutputSwitch.FindCables(_devices.ListRender(), _devices.ListCapture());
+        if (cables.Count == 0)
         {
             OfferVirtualCableInstall();
             return;
         }
 
-        if (!_outputSwitch.NeedsSwitch(cable.Id)) return;
+        if (cables.Any(c => !_outputSwitch.NeedsSwitch(c.Render.Id))) return;   // 이미 어느 가상 케이블이 기본 출력이다
+        var cable = cables[0];
 
         var answer = MessageBox.Show(this,
             "오디오 설정을 바꾸시겠습니까?\n\nWindows 기본 출력을 'CABLE Input'으로 바꿔 PC 소리를 통역에 연결합니다.\n앱을 끄면 원래대로 되돌립니다.",
@@ -659,8 +660,8 @@ public partial class MainWindow : Window
 
         try
         {
-            _renderOverrideId = _outputSwitch.Switch(cable.Id);
-            _captureOverrideId = DefaultOutputSwitch.FindByName(_devices.ListCapture(), "CABLE Output")?.Id;
+            _renderOverrideId = _outputSwitch.Switch(cable.Render.Id);
+            _captureOverrideId = cable.Capture?.Id;
             ShowNotice("Windows 기본 출력을 CABLE Input으로 바꿨습니다 — 앱을 끄면 원래대로 되돌립니다.");
         }
         catch (Exception)

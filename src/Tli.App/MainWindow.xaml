@@ -218,7 +218,7 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="3*"/>
-                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*" MinWidth="204"/>   <!-- 좁은 화면에서도 언어 선택과 핀이 잘리지 않게 -->
             </Grid.ColumnDefinitions>
             <Button x:Name="BarStartStopButton" Grid.Column="0" Content="통역 시작" MinWidth="90" Padding="10,6" Margin="10,0"
                     HorizontalAlignment="Left" VerticalAlignment="Center" Click="OnStartStopClick"/>

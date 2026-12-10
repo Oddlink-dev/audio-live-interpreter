@@ -21,8 +21,35 @@ internal sealed class DefaultOutputSwitch(IDefaultOutput system, string statePat
 {
     private static readonly Role[] Roles = [Role.Console, Role.Multimedia, Role.Communications];
 
-    public static AudioDeviceInfo? FindByName(IReadOnlyList<AudioDeviceInfo> devices, string namePart) =>
-        devices.FirstOrDefault(d => d.Name.Contains(namePart, StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// 가상 케이블의 재생 쪽("... Cable Input ...")과 그 짝인 녹음 쪽("... Cable Output ...")을 함께 찾는다.
+    /// 케이블 제품이 여러 개 깔려 있어도 서로 다른 케이블을 섞지 않도록 이름으로 짝을 맞춘다.
+    /// 짝이 있는 것, 그중 기본 VB-CABLE("CABLE Input")을 앞에 둔다. 녹음 쪽을 못 찾으면 Capture는 null이다.
+    /// </summary>
+    public static IReadOnlyList<(AudioDeviceInfo Render, AudioDeviceInfo? Capture)> FindCables(
+        IReadOnlyList<AudioDeviceInfo> render, IReadOnlyList<AudioDeviceInfo> capture)
+    {
+        const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
+        return render
+            .Select(r => (Render: r, Name: StripIndex(r.Name)))
+            .Where(r => r.Name.Contains("Cable", ignoreCase) && r.Name.Contains("Input", ignoreCase))
+            .Select(r =>
+            {
+                var outputName = r.Name.Replace("Input", "Output", ignoreCase);
+                return (r.Render, Capture: capture.FirstOrDefault(c => string.Equals(StripIndex(c.Name), outputName, ignoreCase)), r.Name);
+            })
+            .OrderBy(c => c.Capture is null ? 1 : 0)
+            .ThenBy(c => c.Name.StartsWith("CABLE Input", ignoreCase) ? 0 : 1)
+            .Select(c => (c.Render, c.Capture))
+            .ToList();
+    }
+
+    /// <summary>Windows가 같은 이름 장치에 붙이는 "2 - " 같은 번호를 뗀다.</summary>
+    private static string StripIndex(string name)
+    {
+        var dash = name.IndexOf('-');
+        return dash > 0 && int.TryParse(name[..dash].Trim(), out _) ? name[(dash + 1)..].TrimStart() : name;
+    }
 
     /// <summary>
     /// 기본 출력(Multimedia)이 대상 장치가 아니면 true. 사용자가 이미 직접 바꿔 둔 경우에는 묻지 않는다 —
@@ -31,46 +58,70 @@ internal sealed class DefaultOutputSwitch(IDefaultOutput system, string statePat
     public bool NeedsSwitch(string targetId) => system.GetDefaultId(Role.Multimedia) != targetId;
 
     /// <summary>원래 기본 장치를 저장한 뒤 대상 장치로 바꾼다. 원래의 Multimedia 기본 장치 ID를 돌려준다(없었으면 null).</summary>
+    /// <remarks>
+    /// 아직 되돌리지 못한 장치가 상태 파일에 남아 있으면 그 기록을 원래 장치로 유지한다. 그리고 지금 기본 장치가
+    /// 대상 장치 자신이면 원래 장치로 적지 않는다 — 어느 경우에도 가상 장치가 "원래 장치"로 기록되면 진짜 스피커를 잃는다.
+    /// </remarks>
     public string? Switch(string targetId)
     {
-        var originals = Roles.ToDictionary(role => role.ToString(), system.GetDefaultId);
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
-        File.WriteAllText(statePath, JsonSerializer.Serialize(originals));
+        var pending = ReadState();
+        var originals = Roles.ToDictionary(role => role.ToString(), role =>
+        {
+            if (pending.TryGetValue(role.ToString(), out var saved) && saved is not null) return saved;
+            var current = system.GetDefaultId(role);
+            return current == targetId ? null : current;
+        });
+        WriteState(originals);
 
         foreach (var role in Roles) system.SetDefault(targetId, role);
         return originals[Role.Multimedia.ToString()];
     }
 
-    /// <summary>상태 파일이 있으면 저장된 장치로 되돌리고 파일을 지운다. 되돌린 것이 있으면 true. 사라진 장치는 건너뛴다.</summary>
+    /// <summary>
+    /// 상태 파일이 있으면 저장된 장치로 되돌린다. 파일이 있었으면 true.
+    /// 되돌리지 못한 역할(장치가 꺼져 있음 등)은 파일에 남겨 다음 종료·시작 때 다시 시도하고, 모두 되돌렸을 때만 파일을 지운다.
+    /// 한 역할이 실패해도 나머지 역할은 계속 되돌린다.
+    /// </summary>
     public bool RestorePending()
     {
         if (!File.Exists(statePath)) return false;
 
-        Dictionary<string, string?> originals;
+        var failed = new Dictionary<string, string?>();
+        foreach (var (role, id) in ReadState())
+        {
+            if (id is null || !Enum.TryParse<Role>(role, out var parsed)) continue;
+            try
+            {
+                system.SetDefault(id, parsed);
+            }
+            catch (Exception)
+            {
+                failed[role] = id;   // 비공개 Windows API라 실패 종류를 가리지 않는다
+            }
+        }
+
+        if (failed.Count == 0) File.Delete(statePath);
+        else WriteState(failed);
+        return true;
+    }
+
+    private Dictionary<string, string?> ReadState()
+    {
+        if (!File.Exists(statePath)) return [];
         try
         {
-            originals = JsonSerializer.Deserialize<Dictionary<string, string?>>(File.ReadAllText(statePath)) ?? [];
+            return JsonSerializer.Deserialize<Dictionary<string, string?>>(File.ReadAllText(statePath)) ?? [];
         }
         catch (JsonException)
         {
-            originals = [];
+            return [];
         }
+    }
 
-        foreach (var role in Roles)
-        {
-            if (!originals.TryGetValue(role.ToString(), out var id) || id is null) continue;
-            try
-            {
-                system.SetDefault(id, role);
-            }
-            catch (COMException)
-            {
-                // 원래 장치가 뽑혔으면 Windows가 고른 기본 장치를 그대로 둔다.
-            }
-        }
-
-        File.Delete(statePath);
-        return true;
+    private void WriteState(Dictionary<string, string?> state)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
+        File.WriteAllText(statePath, JsonSerializer.Serialize(state));
     }
 }
 

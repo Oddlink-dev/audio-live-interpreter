@@ -25,13 +25,15 @@ public class DefaultOutputSwitchTests : IDisposable
             [Role.Communications] = "headset",
         };
 
-        public string? MissingDeviceId { get; init; }
+        public string? MissingDeviceId { get; set; }
+
+        public Exception Failure { get; init; } = new COMException("장치 없음");
 
         public string? GetDefaultId(Role role) => Defaults[role];
 
         public void SetDefault(string deviceId, Role role)
         {
-            if (deviceId == MissingDeviceId) throw new COMException("장치 없음");
+            if (deviceId == MissingDeviceId) throw Failure;
             Defaults[role] = deviceId;
         }
     }
@@ -78,24 +80,122 @@ public class DefaultOutputSwitchTests : IDisposable
     }
 
     [Fact]
-    public void RestorePending_SkipsMissingDevice_AndStillClearsState()
+    public void RestorePending_DeviceAwayAtClose_KeepsItInState_AndRestoresWhenItReturns()
     {
-        var system = new FakeSystem { MissingDeviceId = "headset" };
+        var system = new FakeSystem { MissingDeviceId = "speaker" };   // 종료 시점에 스피커(예: 블루투스)가 꺼져 있다
         var sut = new DefaultOutputSwitch(system, StatePath);
         sut.Switch("cable");
 
         Assert.True(sut.RestorePending());
+        Assert.Equal("cable", system.Defaults[Role.Multimedia]);
+        Assert.Equal("headset", system.Defaults[Role.Communications]);   // 되돌릴 수 있는 역할은 되돌린다
+        Assert.True(File.Exists(StatePath));                             // 원래 스피커 기록을 잃지 않는다
+
+        system.MissingDeviceId = null;   // 다음 실행: 스피커가 다시 켜졌다
+        Assert.True(new DefaultOutputSwitch(system, StatePath).RestorePending());
+        Assert.Equal("speaker", system.Defaults[Role.Console]);
         Assert.Equal("speaker", system.Defaults[Role.Multimedia]);
-        Assert.Equal("cable", system.Defaults[Role.Communications]);   // 뽑힌 장치는 건너뛴다
         Assert.False(File.Exists(StatePath));
     }
 
     [Fact]
-    public void FindByName_MatchesPartOfNameIgnoringCase()
+    public void Switch_AfterIncompleteRestore_KeepsSavedOriginal_AndNeverRecordsTheCable()
     {
-        AudioDeviceInfo[] devices = [new("a", "스피커(Senary Audio)"), new("b", "CABLE Input(VB-Audio Virtual Cable)")];
+        var system = new FakeSystem { MissingDeviceId = "headset" };   // 지난 실행이 헤드셋을 되돌리지 못했다
+        new DefaultOutputSwitch(system, StatePath).Switch("cable");
+        var sut = new DefaultOutputSwitch(system, StatePath);
+        sut.RestorePending();
+        Assert.Equal("cable", system.Defaults[Role.Communications]);
 
-        Assert.Equal("b", DefaultOutputSwitch.FindByName(devices, "cable input")?.Id);
-        Assert.Null(DefaultOutputSwitch.FindByName(devices, "CABLE Output"));
+        Assert.True(sut.NeedsSwitch("cable"));
+        Assert.Equal("speaker", sut.Switch("cable"));                  // 다시 [예]
+        Assert.DoesNotContain("\"cable\"", File.ReadAllText(StatePath));
+
+        system.MissingDeviceId = null;   // 헤드셋이 돌아온 뒤 종료
+        sut.RestorePending();
+        Assert.Equal("speaker", system.Defaults[Role.Multimedia]);
+        Assert.Equal("headset", system.Defaults[Role.Communications]);
+        Assert.False(File.Exists(StatePath));
+    }
+
+    [Fact]
+    public void Switch_WhenARoleAlreadyPointsAtTheCable_DoesNotRecordTheCableAsOriginal()
+    {
+        var system = new FakeSystem();
+        system.Defaults[Role.Communications] = "cable";
+        var sut = new DefaultOutputSwitch(system, StatePath);
+
+        sut.Switch("cable");
+        Assert.DoesNotContain("\"cable\"", File.ReadAllText(StatePath));
+
+        sut.RestorePending();
+        Assert.Equal("speaker", system.Defaults[Role.Multimedia]);
+        Assert.Equal("cable", system.Defaults[Role.Communications]);   // 앱이 바꾼 것이 아니므로 그대로 둔다
+    }
+
+    [Fact]
+    public void RestorePending_UnexpectedFailureOnOneRole_StillRestoresTheOthers()
+    {
+        var system = new FakeSystem { MissingDeviceId = "speaker", Failure = new ArgumentException("E_INVALIDARG") };
+        var sut = new DefaultOutputSwitch(system, StatePath);
+        sut.Switch("cable");
+
+        Assert.True(sut.RestorePending());                              // 예외를 밖으로 던지지 않는다
+        Assert.Equal("headset", system.Defaults[Role.Communications]);
+        Assert.True(File.Exists(StatePath));
+    }
+
+    [Fact]
+    public void FindCables_PairsEachCableWithItsOwnCaptureSide_AndPrefersPlainVbCable()
+    {
+        AudioDeviceInfo[] render =
+        [
+            new("spk", "스피커(Senary Audio)"),
+            new("hifi-in", "Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)"),
+            new("16ch", "CABLE In 16ch(VB-Audio Virtual Cable)"),
+            new("vb-in", "CABLE Input(VB-Audio Virtual Cable)"),
+        ];
+        AudioDeviceInfo[] capture =
+        [
+            new("mic", "마이크(Senary Audio)"),
+            new("vb-out", "CABLE Output(VB-Audio Virtual Cable)"),
+            new("hifi-out", "Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)"),
+        ];
+
+        var cables = DefaultOutputSwitch.FindCables(render, capture);
+
+        Assert.Equal([("vb-in", "vb-out"), ("hifi-in", "hifi-out")], cables.Select(c => (c.Render.Id, c.Capture!.Id)));
+    }
+
+    [Fact]
+    public void FindCables_HandlesLetteredAndNumberedCables_AndMissingCaptureSide()
+    {
+        var lettered = DefaultOutputSwitch.FindCables(
+            [new("a-in", "CABLE-A Input (VB-Audio Cable A)")], [new("a-out", "CABLE-A Output (VB-Audio Cable A)")]);
+        Assert.Equal("a-out", Assert.Single(lettered).Capture?.Id);
+
+        var numbered = DefaultOutputSwitch.FindCables(
+            [new("in", "2 - CABLE Input (VB-Audio Virtual Cable)")], [new("out", "3 - CABLE Output (VB-Audio Virtual Cable)")]);
+        Assert.Equal("out", Assert.Single(numbered).Capture?.Id);
+
+        var renderOnly = DefaultOutputSwitch.FindCables([new("in", "CABLE Input(VB-Audio Virtual Cable)")], []);
+        Assert.Null(Assert.Single(renderOnly).Capture);
+
+        Assert.Empty(DefaultOutputSwitch.FindCables([new("spk", "스피커(Senary Audio)")], []));
+    }
+
+    [Fact]
+    public void InstanceLock_SecondAcquireFails_UntilTheFirstIsReleased()
+    {
+        var name = @"Local\tli-test-" + Guid.NewGuid();
+
+        using (var first = InstanceLock.TryAcquire(name))
+        {
+            Assert.NotNull(first);
+            Assert.Null(InstanceLock.TryAcquire(name));   // 두 번째 실행은 잠금을 얻지 못한다
+        }
+
+        using var again = InstanceLock.TryAcquire(name);
+        Assert.NotNull(again);
     }
 }
