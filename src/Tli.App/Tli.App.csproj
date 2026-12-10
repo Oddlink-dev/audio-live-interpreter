@@ -18,6 +18,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Resource Include="Assets\teams-speaker.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Tli.Core\Tli.Core.csproj" />
     <ProjectReference Include="..\Tli.Engines\Tli.Engines.csproj" />
   </ItemGroup>

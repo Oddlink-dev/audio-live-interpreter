@@ -102,6 +102,34 @@
                 </StackPanel>
             </Grid>
 
+            <!-- 자막이 아직 없을 때만 보이는 사용 안내. 첫 자막이 나오면 사라진다. -->
+            <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="620" Margin="24" IsHitTestVisible="False">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Items.Count, ElementName=CaptionList}" Value="0">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <TextBlock Text="Teams 회의를 통역하려면" FontSize="18" FontWeight="SemiBold" Foreground="#444444"/>
+                <TextBlock FontSize="14" Foreground="#555555" TextWrapping="Wrap" Margin="0,10,0,0" LineHeight="24">
+                    <Run Text="1) Teams에서 설정 &gt; 장치 &gt; 오디오 설정을 엽니다."/><LineBreak/>
+                    <Run Text="2) 스피커를 "/><Run Text="CABLE Input(VB-Audio Virtual Cable)" FontWeight="SemiBold"/><Run Text="으로 바꿉니다. 'CABLE In 16ch'가 아닙니다."/><LineBreak/>
+                    <Run Text="3) 마이크는 평소 쓰던 장치 그대로 둡니다."/><LineBreak/>
+                    <Run Text="4) 이 창에서 [통역 시작]을 누릅니다. 회의 소리도 들으려면 출력을 [둘 다]로 둡니다."/>
+                </TextBlock>
+                <Border BorderBrush="#CCCCCC" BorderThickness="1" Margin="0,12,0,0" HorizontalAlignment="Left">
+                    <Image Source="/Assets/teams-speaker.png" Width="520" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                </Border>
+                <TextBlock FontSize="13" Foreground="#777777" TextWrapping="Wrap" Margin="0,12,0,0" LineHeight="21">
+                    <Run Text="회의가 끝나면 Teams 스피커를 원래 장치로 되돌리세요. 그대로 두면 이 앱을 껐을 때 Teams 소리가 들리지 않습니다."/><LineBreak/>
+                    <Run Text="유튜브 같은 다른 PC 소리는 앱을 켤 때 나오는 오디오 설정 질문에 [예]를 누르면 통역됩니다."/>
+                </TextBlock>
+            </StackPanel>
+
             <ItemsControl x:Name="CaptionList" Grid.Row="1" FontSize="18"
                           VirtualizingPanel.IsVirtualizing="True"
                           VirtualizingPanel.ScrollUnit="Pixel"
