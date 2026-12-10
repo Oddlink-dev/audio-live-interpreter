@@ -1,0 +1,226 @@
+<Window x:Class="Tli.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:cap="clr-namespace:Tli.Core.Captions;assembly=Tli.Core"
+        xmlns:modes="clr-namespace:Tli.Core.Modes;assembly=Tli.Core"
+        Title="Audio Live Interpreter" Width="1280" Height="720"
+        WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="OnWindowPreviewKeyDown">
+    <Window.Resources>
+        <Style x:Key="CellText" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,2"/>
+        </Style>
+        <Style x:Key="SmallText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="#666666"/>
+        </Style>
+        <!-- 비교 모드 행: 엔진명 · 시각 · 부분/확정 라벨 + 원문(FR-012, AC-05) -->
+        <DataTemplate x:Key="CompareRowTemplate" DataType="{x:Type cap:CaptionRow}">
+            <Border BorderBrush="#CCCCCC" BorderThickness="0,0,0,1" Padding="10,6">
+                <StackPanel>
+                    <TextBlock Text="{Binding CompareLabel}" Style="{StaticResource SmallText}"/>
+                    <TextBlock Text="{Binding SourceText}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding SourceState}" Value="Partial">
+                                        <Setter Property="Foreground" Value="Gray"/>
+                                        <Setter Property="FontStyle" Value="Italic"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+        <Style x:Key="BarText" TargetType="TextBlock">
+            <Setter Property="Margin" Value="0,0,18,2"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 상단 조작부 -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="8,6">
+            <Button x:Name="StartStopButton" Content="통역 시작" MinWidth="90" Padding="10,4" Click="OnStartStopClick"/>
+            <TextBlock Text="엔진" VerticalAlignment="Center" Margin="14,0,4,0"/>
+            <ComboBox x:Name="EngineCombo" Width="230" DisplayMemberPath="DisplayName" SelectionChanged="OnEngineChanged">
+                <ComboBox.ItemContainerStyle>
+                    <Style TargetType="ComboBoxItem">
+                        <Setter Property="IsEnabled" Value="{Binding IsSupported}"/>
+                    </Style>
+                </ComboBox.ItemContainerStyle>
+            </ComboBox>
+            <TextBlock Text="출력" VerticalAlignment="Center" Margin="14,0,4,0"/>
+            <ComboBox x:Name="ModeCombo" Width="110" SelectedValuePath="Tag" SelectionChanged="OnModeChanged">
+                <ComboBoxItem Content="스피커만" Tag="{x:Static modes:OutputMode.SpeakerOnly}"/>
+                <ComboBoxItem Content="자막만" Tag="{x:Static modes:OutputMode.CaptionOnly}"/>
+                <ComboBoxItem Content="둘 다" Tag="{x:Static modes:OutputMode.Both}"/>
+            </ComboBox>
+            <Button x:Name="FontSmallerButton" Content="글자 −" Margin="14,0,0,0" Padding="8,4" Click="OnFontSmallerClick"/>
+            <TextBlock x:Name="FontSizeText" VerticalAlignment="Center" MinWidth="28" TextAlignment="Center"/>
+            <Button x:Name="FontLargerButton" Content="글자 +" Padding="8,4" Click="OnFontLargerClick"/>
+            <Button x:Name="SettingsButton" Content="설정" Margin="14,0,0,0" Padding="10,4" Click="OnSettingsClick"/>
+            <Button x:Name="FullScreenButton" Content="전체화면" Margin="6,0,0,0" Padding="10,4" Click="OnFullScreenClick"/>
+            <Button x:Name="LatestButton" Content="최신으로" Margin="14,0,0,0" Padding="10,4" Visibility="Collapsed" Click="OnLatestClick"/>
+        </StackPanel>
+
+        <!-- 본문: 헤더 + 자막 목록(스크롤 영역은 목록 하나뿐이라 좌우가 함께 움직인다) -->
+        <Grid x:Name="NormalView" Grid.Row="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Background="#F0F0F0" Margin="0,0,17,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <!-- 언어 콤보: 통역 중에도 바꿀 수 있다(엔진만 다시 시작한다) -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                    <TextBlock Text="원문 · SOURCE" FontWeight="SemiBold" Padding="10,4" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="SourceLangCombo" Width="120" Margin="0,2" DisplayMemberPath="Name" SelectedValuePath="Code"
+                              ToolTip="원문 언어 힌트" SelectionChanged="OnSourceLanguageChanged"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <TextBlock Text="번역 · TARGET" FontWeight="SemiBold" Padding="10,4" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="TargetLangCombo" Width="120" Margin="0,2" DisplayMemberPath="Name" SelectedValuePath="Code"
+                              ToolTip="번역 언어" SelectionChanged="OnTargetLanguageChanged"/>
+                </StackPanel>
+            </Grid>
+
+            <ItemsControl x:Name="CaptionList" Grid.Row="1" FontSize="18"
+                          VirtualizingPanel.IsVirtualizing="True"
+                          VirtualizingPanel.ScrollUnit="Pixel"
+                          ScrollViewer.CanContentScroll="True"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                          ScrollViewer.ScrollChanged="OnCaptionScrollChanged">
+                <ItemsControl.Template>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollBarVisibility="Auto"
+                                      Focusable="False">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </ItemsControl.Template>
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type cap:CaptionRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" BorderBrush="#CCCCCC" BorderThickness="0,0,1,1" Padding="10,6">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding SentenceId}" Style="{StaticResource SmallText}"/>
+                                    <TextBlock Text="{Binding SourceText}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding SourceState}" Value="Partial">
+                                                        <Setter Property="Foreground" Value="Gray"/>
+                                                        <Setter Property="FontStyle" Value="Italic"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding SourceLabel}" Style="{StaticResource SmallText}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="1" BorderBrush="#CCCCCC" BorderThickness="0,0,0,1" Padding="10,6">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding SentenceId}" Style="{StaticResource SmallText}"/>
+                                    <TextBlock Text="{Binding TargetText}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding TranslationState}" Value="Pending">
+                                                        <Setter Property="Foreground" Value="Gray"/>
+                                                        <Setter Property="FontStyle" Value="Italic"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding TranslationState}" Value="Partial">
+                                                        <Setter Property="Foreground" Value="Gray"/>
+                                                        <Setter Property="FontStyle" Value="Italic"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding TargetLabel}" Style="{StaticResource SmallText}"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Grid>
+
+        <!-- 비교 모드 본문(FR-012/013): 좌우 독립 목록 2개 + 엔진별 지표. 엔진이 compare일 때만 보인다. -->
+        <Grid x:Name="CompareView" Grid.Row="1" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <TextBlock x:Name="LeftHeaderText" Grid.Row="0" Grid.Column="0" Background="#F0F0F0" FontWeight="SemiBold" Padding="10,4"/>
+            <TextBlock x:Name="RightHeaderText" Grid.Row="0" Grid.Column="1" Background="#F0F0F0" FontWeight="SemiBold" Padding="10,4"/>
+
+            <ListBox x:Name="LeftList" Grid.Row="1" Grid.Column="0" FontSize="18" BorderThickness="0,0,1,0"
+                     ItemTemplate="{StaticResource CompareRowTemplate}"
+                     HorizontalContentAlignment="Stretch" Focusable="False"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.ScrollChanged="OnLeftScrollChanged"/>
+            <ListBox x:Name="RightList" Grid.Row="1" Grid.Column="1" FontSize="18" BorderThickness="0"
+                     ItemTemplate="{StaticResource CompareRowTemplate}"
+                     HorizontalContentAlignment="Stretch" Focusable="False"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.ScrollChanged="OnRightScrollChanged"/>
+
+            <TextBlock x:Name="LeftMetricsText" Grid.Row="2" Grid.Column="0" Style="{StaticResource SmallText}" TextWrapping="Wrap" Margin="10,4"/>
+            <TextBlock x:Name="RightMetricsText" Grid.Row="2" Grid.Column="1" Style="{StaticResource SmallText}" TextWrapping="Wrap" Margin="10,4"/>
+            <TextBlock x:Name="CompareFooterText" Grid.Row="3" Grid.ColumnSpan="2" Background="#F8F8F8" Padding="10,4"/>
+        </Grid>
+
+        <!-- 하단 상태줄 -->
+        <StackPanel Grid.Row="2" Background="#F0F0F0">
+            <!-- WrapPanel: 1280x720에서 긴 장치명·엔진명이 들어와도 오른쪽 항목이 잘리지 않고 다음 줄로 내려간다(M6) -->
+            <WrapPanel Orientation="Horizontal" Margin="8,4">
+                <TextBlock x:Name="AudioText" Style="{StaticResource BarText}" Margin="0,0,6,2"/>
+                <ProgressBar x:Name="PeakBar" Width="80" Height="10" Minimum="0" Maximum="1" VerticalAlignment="Center" Margin="0,0,18,2"/>
+                <TextBlock x:Name="PlaybackText" Style="{StaticResource BarText}"/>
+                <TextBlock x:Name="EngineText" Style="{StaticResource BarText}"/>
+                <TextBlock x:Name="LatencyText" Style="{StaticResource BarText}"/>
+                <TextBlock x:Name="TransmitText" Style="{StaticResource BarText}" FontWeight="SemiBold"/>
+                <TextBlock x:Name="DropText" Style="{StaticResource BarText}"/>
+            </WrapPanel>
+            <TextBlock x:Name="NoticeText" Margin="8,0,8,4" TextWrapping="Wrap"/>
+        </StackPanel>
+    </Grid>
+</Window>

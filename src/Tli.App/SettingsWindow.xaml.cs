@@ -1,0 +1,250 @@
+using System.Globalization;
+using System.Windows;
+using Microsoft.Win32;
+using Tli.App.Audio;
+using Tli.Core.Engines;
+using Tli.Core.Settings;
+using Tli.Engines.Secrets;
+
+namespace Tli.App;
+
+public sealed record DeviceChoice(string? Id, string Name)
+{
+    /// <summary>접근성: 콤보 상자 항목의 이름(UI Automation)이 레코드 덤프가 아니라 표시 이름이 되게 한다(A5).</summary>
+    public override string ToString() => Name;
+}
+
+/// <summary>
+/// 설정 모달 창(FR-022). 가정:
+/// - UI 스레드에서 사용한다.
+/// - API 키는 [저장] 또는 [확인] 때 ISecretStore에만 쓰고 입력란을 비운다. 키는 AppSettings·화면·로그·예외 문구에 넣지 않는다(AC-08).
+///   PasswordBox.Password·TextBox.Text는 managed string이라 메모리에서 즉시 지울 수 없다 — 저장 직후 Clear()만 한다.
+/// - [키 보기]는 지금 입력 중인 값에만 적용한다. 저장된 키를 불러와 보여 주지 않는다(PRD 08).
+/// - 키 저장소 오류는 원인 문자열을 표시하지 않고 고정 문구로 안내한다.
+/// - 장치·키 외 값(모델·언어·경로·글자 크기)은 [확인]에서 Selected* 속성으로 돌려주고 저장은 호출자가 한다.
+/// - 저장된 장치가 지금 연결돼 있지 않아도 [확인]이 그 ID를 지우지 않는다("(연결 안 됨) 저장된 장치" 항목으로 유지).
+/// </summary>
+public partial class SettingsWindow : Window
+{
+    private const string SystemDefaultName = "(시스템 기본)";
+    internal const string MissingDeviceName = "(연결 안 됨) 저장된 장치";
+    private const string KeyStoreFailed = "키 저장소에 접근하지 못했습니다 — Windows 자격 증명 관리자를 확인하세요.";
+
+    private readonly IAudioDeviceLister _devices;
+    private readonly ISecretStore _secrets;
+
+    public SettingsWindow(DeviceCatalog devices, ISecretStore secrets, AppSettings current)
+        : this((IAudioDeviceLister)devices, secrets, current)
+    {
+    }
+
+    internal SettingsWindow(IAudioDeviceLister devices, ISecretStore secrets, AppSettings current)
+    {
+        _devices = devices;
+        _secrets = secrets;
+        InitializeComponent();
+        MaxHeight = SystemParameters.WorkArea.Height;   // A4: 작은 화면에서는 창을 화면에 맞추고 본문을 스크롤한다([확인]/[취소]는 항상 보인다)
+
+        DisclosureText.Text = EngineTransmission.SonioxDisclosure;
+        SonioxModelBox.Text = current.SonioxModel;
+        WhisperPathBox.Text = current.WhisperModelPath ?? string.Empty;
+        LanguageCombo.Text = current.SourceLanguageHint;
+
+        FontSizeSlider.Minimum = SettingsInput.MinFontSize;
+        FontSizeSlider.Maximum = SettingsInput.MaxFontSize;
+        FontSizeSlider.Value = Math.Clamp(current.CaptionFontSize, SettingsInput.MinFontSize, SettingsInput.MaxFontSize);
+        SelectedCaptionFontSize = FontSizeSlider.Value;
+        UpdateFontSizeText();
+
+        var captureMissing = FillDevices(CaptureCombo, _devices.ListCapture(), current.CaptureDeviceId);
+        var renderMissing = FillDevices(RenderCombo, _devices.ListRender(), current.RenderDeviceId);
+        DeviceNoticeText.Text = captureMissing || renderMissing ? AudioNotices.SavedDeviceMissing : string.Empty;   // N11
+
+        RefreshKeyStatus();
+    }
+
+    public string? SelectedCaptureDeviceId { get; private set; }   // null = "(시스템 기본)"
+    public string? SelectedRenderDeviceId { get; private set; }
+    public string? SelectedWhisperModelPath { get; private set; }
+    public string SelectedSourceLanguageHint { get; private set; } = string.Empty;
+    public string SelectedSonioxModel { get; private set; } = SettingsInput.DefaultSonioxModel;
+    public double SelectedCaptionFontSize { get; private set; } = 18;
+
+    // ---- 장치 ----
+    /// <summary>
+    /// 저장된 ID가 목록에 없으면 "(연결 안 됨) 저장된 장치" 항목으로 그 ID를 유지하고 선택한 뒤 true를 반환한다(L5).
+    /// 사용자가 다른 항목을 직접 고를 때만 저장된 ID가 바뀐다.
+    /// </summary>
+    private static bool FillDevices(System.Windows.Controls.ComboBox combo, IReadOnlyList<AudioDeviceInfo> devices, string? selectedId)
+    {
+        var choices = new List<DeviceChoice> { new(null, SystemDefaultName) };
+        choices.AddRange(devices.Select(d => new DeviceChoice(d.Id, d.Name)));
+
+        var selected = selectedId is null ? choices[0] : choices.FirstOrDefault(c => c.Id == selectedId);
+        var missing = selectedId is not null && selected is null;
+        if (missing)
+        {
+            selected = new DeviceChoice(selectedId, MissingDeviceName);
+            choices.Add(selected);
+        }
+
+        combo.ItemsSource = choices;
+        combo.SelectedItem = selected;
+        return missing;
+    }
+
+    private void OnRefreshClick(object sender, RoutedEventArgs e)
+    {
+        var captureId = (CaptureCombo.SelectedItem as DeviceChoice)?.Id;
+        var renderId = (RenderCombo.SelectedItem as DeviceChoice)?.Id;
+        var captureMissing = FillDevices(CaptureCombo, _devices.ListCapture(), captureId);
+        var renderMissing = FillDevices(RenderCombo, _devices.ListRender(), renderId);
+        DeviceNoticeText.Text = captureMissing || renderMissing ? AudioNotices.SavedDeviceMissing : string.Empty;
+    }
+
+    // ---- 자막 표시(FR-022) ----
+    private void OnFontSizeSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => UpdateFontSizeText();
+
+    private void UpdateFontSizeText() =>
+        FontSizeValueText.Text = FontSizeSlider.Value.ToString("0", CultureInfo.InvariantCulture);
+
+    // ---- Soniox 키(FR-022, AC-08) ----
+    private bool KeyVisible => ShowKeyToggle.IsChecked == true;
+
+    /// <summary>입력 중인 키(공백 제외). 저장된 키는 읽지 않는다.</summary>
+    private string PendingKey => (KeyVisible ? ApiKeyTextBox.Text : ApiKeyBox.Password).Trim();
+
+    private void OnShowKeyToggled(object sender, RoutedEventArgs e)
+    {
+        if (KeyVisible)
+        {
+            ApiKeyTextBox.Text = ApiKeyBox.Password;
+        }
+        else
+        {
+            ApiKeyBox.Password = ApiKeyTextBox.Text;
+            ApiKeyTextBox.Clear();
+        }
+
+        ApiKeyTextBox.Visibility = KeyVisible ? Visibility.Visible : Visibility.Collapsed;
+        ApiKeyBox.Visibility = KeyVisible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>입력란을 모두 비우고 가린 상태로 되돌린다.</summary>
+    private void ClearKeyInput()
+    {
+        ApiKeyTextBox.Clear();
+        ApiKeyBox.Clear();
+        ShowKeyToggle.IsChecked = false;   // Unchecked 처리에서 빈 값이 복사된다
+    }
+
+    /// <summary>저장 성공 시 true. 실패하면 고정 문구만 표시하고 입력은 남긴다.</summary>
+    private bool SaveKey(string key)
+    {
+        try
+        {
+            _secrets.Set(SecretKeys.SonioxApiKey, key);
+            ClearKeyInput();   // 화면에는 키를 다시 채우지 않는다
+            return true;
+        }
+        catch (Exception)
+        {
+            ErrorText.Text = KeyStoreFailed;
+            return false;
+        }
+        finally
+        {
+            RefreshKeyStatus();
+        }
+    }
+
+    private void OnSaveKeyClick(object sender, RoutedEventArgs e)
+    {
+        ErrorText.Text = string.Empty;
+        var key = PendingKey;
+        if (key.Length == 0)
+        {
+            ErrorText.Text = "저장할 API 키를 입력하세요.";
+            return;
+        }
+
+        SaveKey(key);
+    }
+
+    private void OnDeleteKeyClick(object sender, RoutedEventArgs e)
+    {
+        ErrorText.Text = string.Empty;
+        try
+        {
+            _secrets.Delete(SecretKeys.SonioxApiKey);
+            ClearKeyInput();
+        }
+        catch (Exception)
+        {
+            ErrorText.Text = KeyStoreFailed;
+        }
+
+        RefreshKeyStatus();
+    }
+
+    private void RefreshKeyStatus()
+    {
+        try
+        {
+            KeyStatusText.Text = _secrets.Exists(SecretKeys.SonioxApiKey) ? "API 키: 저장됨" : "API 키: 없음";
+        }
+        catch (Exception)
+        {
+            KeyStatusText.Text = "API 키: 확인 불가";
+        }
+    }
+
+    // ---- Whisper 모델 ----
+    private void OnBrowseModelClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Whisper 모델 파일 선택",
+            Filter = "Whisper 모델 (*.bin;*.gguf)|*.bin;*.gguf|모든 파일 (*.*)|*.*",
+            CheckFileExists = true,
+        };
+        if (dialog.ShowDialog(this) == true) WhisperPathBox.Text = dialog.FileName;
+    }
+
+    // ---- 확인 ----
+    private void OnOkClick(object sender, RoutedEventArgs e)
+    {
+        if (TryApplyInput()) DialogResult = true;
+    }
+
+    /// <summary>
+    /// [확인]의 검증과 값 수집. 성공하면 Selected*를 채우고 true — 창을 닫는 것은 호출자(OnOkClick)다. 테스트가 모달 표시 없이 부를 수 있게 분리했다.
+    /// 입력란에 저장하지 않은 API 키가 있으면 여기서 저장한다(M4). 저장에 실패하면 고정 문구를 보이고 false를 돌려 창을 닫지 않는다.
+    /// </summary>
+    internal bool TryApplyInput()
+    {
+        if (!SettingsInput.TryNormalizeLanguageHint(LanguageCombo.Text, out var language))
+        {
+            ErrorText.Text = SettingsInput.InvalidLanguageHint;
+            return false;
+        }
+
+        if (!SettingsInput.TryNormalizeModelName(SonioxModelBox.Text, out var model))
+        {
+            ErrorText.Text = SettingsInput.InvalidModelName;
+            return false;
+        }
+
+        ErrorText.Text = string.Empty;
+        var pendingKey = PendingKey;
+        if (pendingKey.Length > 0 && !SaveKey(pendingKey)) return false;
+
+        SelectedCaptureDeviceId = (CaptureCombo.SelectedItem as DeviceChoice)?.Id;
+        SelectedRenderDeviceId = (RenderCombo.SelectedItem as DeviceChoice)?.Id;
+        SelectedWhisperModelPath = SettingsInput.NormalizePath(WhisperPathBox.Text);
+        SelectedSourceLanguageHint = language;
+        SelectedSonioxModel = model;
+        SelectedCaptionFontSize = FontSizeSlider.Value;
+        return true;
+    }
+}

@@ -1,0 +1,637 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Tli.App.Audio;
+using Tli.Core.Captions;
+using Tli.Core.Display;
+using Tli.Core.Engines;
+using Tli.Core.Modes;
+using Tli.Core.Settings;
+using Tli.Engines;
+using Tli.Engines.Secrets;
+
+namespace Tli.App;
+
+/// <summary>헤더 언어 콤보 항목. Code ""는 자동 감지(원문 전용).</summary>
+public sealed record LanguageChoice(string Code, string Name)
+{
+    public static IReadOnlyList<LanguageChoice> Known { get; } =
+    [
+        new("", "자동"), new("en", "영어 (en)"), new("ja", "일본어 (ja)"), new("zh", "중국어 (zh)"), new("ko", "한국어 (ko)"),
+        new("de", "독일어 (de)"), new("fr", "프랑스어 (fr)"), new("es", "스페인어 (es)"),
+    ];
+
+    public override string ToString() => Name;
+}
+
+/// <summary>
+/// 메인 창. 가정: 모든 핸들러는 UI 스레드에서 실행된다.
+/// R1·R3: 세션은 시작 버튼(OnStartStopClick)에서만 시작한다. 생성자·Loaded·타이머에서는 시작하지 않는다.
+/// </summary>
+public partial class MainWindow : Window
+{
+    private const double MinFontSize = SettingsInput.MinFontSize;   // 설정 창의 글자 크기와 같은 범위
+    private const double MaxFontSize = SettingsInput.MaxFontSize;
+    private const double FontStep = SettingsInput.FontStep;
+    private const float SignalThreshold = 0.01f;   // A6
+    /// <summary>A1: 종료 정리 제한 시간. 펌프 3초 + 공급자 정지 8초 + 해제 3초의 최악 합(14초)보다 짧게 잡아 사용자가 오래 기다리지 않게 한다.</summary>
+    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(12);
+
+    private readonly SettingsStore _settingsStore;
+    private readonly EngineCatalog _engines;
+    private readonly DeviceCatalog _devices;
+    private readonly AudioSession _session;
+    private readonly CaptionStore _store = new();
+    private readonly AutoFollowTracker _tracker = new();
+    private readonly CompareCaptionRouter _router = new();          // 비교 모드 좌/우 자막(FR-012)
+    private readonly AutoFollowTracker _leftTracker = new();
+    private readonly AutoFollowTracker _rightTracker = new();
+    private readonly ISecretStore _secrets = new WindowsCredentialStore();   // API 키는 여기에만 저장한다(AppSettings 금지)
+    private readonly DispatcherTimer _timer;
+    private readonly DispatcherTimer _metricsTimer;                 // 비교 모드 지표 1초 주기(FR-013)
+    private readonly ProcessCpuMeter _cpuMeter;
+    private readonly Process _self = Process.GetCurrentProcess();   // CPU 측정용 핸들. 종료 시 Dispose한다.
+
+    private AppSettings _settings;
+    private ScrollViewer? _scrollViewer;
+    private ScrollViewer? _leftViewer;
+    private ScrollViewer? _rightViewer;
+    private bool _loading = true;
+    private bool _startPending;
+    private bool _closeApproved;
+    private bool _shuttingDown;
+    private string? _lastNotice;
+    private long _lastDropped;
+    private long _lastOverflows;
+    private WindowStyle _previousStyle;
+    private WindowState _previousState;
+    private bool _isFullScreen;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _settingsStore = new SettingsStore(SettingsStore.DefaultPath);
+        _settings = _settingsStore.Load();
+        _engines = EngineCatalog.CreateDefault();
+        EngineRegistration.RegisterAll(_engines, () => _settings, _secrets);   // 앱 시작 시 1회. 공급자는 시작 시점의 설정을 읽는다.
+        _devices = new DeviceCatalog();
+        _session = new AudioSession(_devices, _engines);
+
+        CaptionList.ItemsSource = _store.Rows;
+        LeftList.ItemsSource = _router.Left.Rows;
+        RightList.ItemsSource = _router.Right.Rows;
+        TransmitText.Text = EngineTransmission.StatusText(null, _settings.EngineId, false);
+        ApplyFontSize(_settings.CaptionFontSize);   // 기본 목록과 비교 목록 2개 모두(FR-020)
+
+        EngineCombo.ItemsSource = _engines.All;
+        // 저장된 엔진이 미지원이면 목록의 첫 지원 항목으로 대체한다(실행 중에는 바꿀 수 없다).
+        var engineOption = _engines.All.FirstOrDefault(e => e.Id == _settings.EngineId && e.IsSupported)
+                           ?? _engines.All.First(e => e.IsSupported);
+        EngineCombo.SelectedItem = engineOption;
+        if (engineOption.Id != _settings.EngineId) _settings = _settings with { EngineId = engineOption.Id };
+        ModeCombo.SelectedValue = _settings.OutputMode;
+        FillLanguageCombos();
+
+        _session.CaptionUpdated += OnSessionCaptionUpdated;
+        _session.EngineStopped += (_, _) =>   // R10
+        {
+            _store.FinalizeOpenRows();
+            _router.FinalizeOpenRows();
+        };
+        _session.Notice += (_, text) => ShowNotice(text);
+        _devices.DeviceChanged += OnDeviceChanged;
+        _devices.DefaultDeviceChanged += OnDefaultDeviceChanged;   // M2
+
+        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
+        _timer.Tick += OnTimerTick;
+        _timer.Start();
+
+        var wall = Stopwatch.StartNew();
+        _cpuMeter = new ProcessCpuMeter(() => { _self.Refresh(); return _self.TotalProcessorTime; }, () => wall.Elapsed, Environment.ProcessorCount);
+        _metricsTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+        _metricsTimer.Tick += OnMetricsTick;
+        _metricsTimer.Start();
+
+        Closing += OnWindowClosing;
+        Loaded += (_, _) => WarnIfSavedDevicesMissing();
+
+        _loading = false;
+        ApplyEngineView();
+        UpdateControls();
+
+        // 외부 전송 고지(PRD 08): 저장된 엔진이 Soniox(또는 비교)인 채로 켜도 시작 시점에 고지한다.
+        if (EngineTransmission.SendsExternally(_settings.EngineId)) ShowNotice(EngineTransmission.SonioxDisclosure);
+    }
+
+    // ---- 세션 시작/중지: _session.StartAsync는 이 핸들러에서만 호출한다 ----
+    private async void OnStartStopClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_session.IsRunning || _startPending)
+            {
+                await _session.StopAsync();   // 진행 중인 엔진 시작도 취소한다(R11)
+            }
+            else
+            {
+                ShowNotice(string.Empty);
+
+                // FR-023: 키·모델 파일이 없으면 엔진을 만들기 전에 고정 문구로 안내한다.
+                // H2/FR-003: "스피커만"은 엔진을 쓰지 않으므로 점검하지 않는다 — 키·모델이 없어도 원음 재생은 시작된다.
+                if (UsesEngine(_settings.OutputMode))
+                {
+                    var preflight = RunPreflight();
+                    if (preflight.Notices.Count > 0) ShowNotice(string.Join(" / ", preflight.Notices));
+                    else if (EngineTransmission.SendsExternally(_settings.EngineId)) ShowNotice(EngineTransmission.SonioxDisclosure);
+                    if (!preflight.CanStart) return;
+                }
+
+                _startPending = true;
+                UpdateControls();
+                try
+                {
+                    await _session.StartAsync(_settings.OutputMode, _settings.EngineId, _settings.CaptureDeviceId, _settings.RenderDeviceId);
+                }
+                finally
+                {
+                    _startPending = false;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 예외 원문은 표시하지 않는다(R9).
+            ShowNotice(AudioNotices.EngineFaulted);
+        }
+
+        UpdateControls();
+    }
+
+    private async void OnModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || ModeCombo.SelectedValue is not OutputMode mode) return;
+
+        _settings = _settings with { OutputMode = mode };
+        SaveSettings();
+        if (!_session.IsRunning) return;
+
+        // H2: 실행 중에 엔진을 쓰는 모드로 바꿀 때도 같은 사전 점검 문구를 먼저 보인다. 점검에 실패해도 모드 전환은 적용한다 —
+        // 원음 재생(둘 다)은 계속되고, 엔진은 같은 고정 문구로 시작에 실패한다(키·모델이 없으면 외부 연결 전에 실패한다).
+        if (UsesEngine(mode))
+        {
+            var preflight = RunPreflight();
+            if (preflight.Notices.Count > 0) ShowNotice(string.Join(" / ", preflight.Notices));
+        }
+
+        try
+        {
+            await _session.SetModeAsync(mode);
+        }
+        catch (Exception)
+        {
+            ShowNotice(AudioNotices.EngineFaulted);
+        }
+    }
+
+    private void OnEngineChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || EngineCombo.SelectedItem is not EngineOption option || !option.IsSupported) return;
+
+        _settings = _settings with { EngineId = option.Id };
+        SaveSettings();
+        ApplyEngineView();
+
+        // 외부 전송 고지(PRD 08): Soniox를 쓰는 엔진을 고르면 안내하고, 다른 엔진으로 바꾸면 그 안내만 지운다(다른 안내와 합쳐 있어도).
+        if (EngineTransmission.SendsExternally(option.Id)) ShowNotice(EngineTransmission.SonioxDisclosure);
+        else if (_lastNotice is { } current && current.Contains(EngineTransmission.SonioxDisclosure))
+            ShowNotice(current.Replace(EngineTransmission.SonioxDisclosure, string.Empty).Trim(' ', '/'));
+    }
+
+    // ---- 언어(원문 힌트 · 번역 언어): 헤더 콤보에서 언제든 바꾼다 ----
+    private void FillLanguageCombos()
+    {
+        var target = string.IsNullOrWhiteSpace(_settings.TargetLanguage) ? "ko" : _settings.TargetLanguage;
+        FillLanguageCombo(SourceLangCombo, _settings.SourceLanguageHint, allowAuto: true);
+        FillLanguageCombo(TargetLangCombo, target, allowAuto: false);
+    }
+
+    /// <summary>목록에 없는 코드(설정 창에서 직접 입력한 값)는 항목으로 추가해 유지한다.</summary>
+    private static void FillLanguageCombo(ComboBox combo, string selected, bool allowAuto)
+    {
+        var choices = LanguageChoice.Known.Where(c => allowAuto || c.Code.Length > 0).ToList();
+        if (choices.All(c => c.Code != selected)) choices.Add(new LanguageChoice(selected, selected));
+        combo.ItemsSource = choices;
+        combo.SelectedValue = selected;
+    }
+
+    private async void OnSourceLanguageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || SourceLangCombo.SelectedValue is not string code || code == _settings.SourceLanguageHint) return;
+
+        _settings = _settings with { SourceLanguageHint = code };
+        await ApplyLanguageChangeAsync();
+    }
+
+    private async void OnTargetLanguageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || TargetLangCombo.SelectedValue is not string code || code == _settings.TargetLanguage) return;
+
+        _settings = _settings with { TargetLanguage = code };
+        await ApplyLanguageChangeAsync();
+    }
+
+    /// <summary>저장하고, 통역 중이면 엔진만 새 언어로 다시 시작한다(캡처·재생은 유지).</summary>
+    private async Task ApplyLanguageChangeAsync()
+    {
+        SaveSettings();
+        if (!_session.IsRunning) return;
+
+        try
+        {
+            await _session.RestartEngineAsync();
+        }
+        catch (Exception)
+        {
+            ShowNotice(AudioNotices.EngineFaulted);
+        }
+    }
+
+    private static bool UsesEngine(OutputMode mode) => mode != OutputMode.SpeakerOnly;
+
+    private PreflightResult RunPreflight() =>
+        EnginePreflight.Evaluate(_settings.EngineId, HasSonioxKey, _settings.WhisperModelPath, File.Exists);
+
+    /// <summary>엔진이 compare이면 좌우 비교 화면, 아니면 기본 화면(FR-012). 엔진은 실행 중 바꿀 수 없으므로 시작 후에는 바뀌지 않는다.</summary>
+    private void ApplyEngineView()
+    {
+        var compare = _settings.EngineId == EngineIds.Compare;
+        NormalView.Visibility = compare ? Visibility.Collapsed : Visibility.Visible;
+        CompareView.Visibility = compare ? Visibility.Visible : Visibility.Collapsed;
+        LeftHeaderText.Text = _router.LeftName is { } left ? $"좌: {left} 원문" : "좌: 첫 엔진 원문";
+        RightHeaderText.Text = _router.RightName is { } right ? $"우: {right} 원문" : "우: 둘째 엔진 원문";
+        if (compare) RefreshMetrics();
+        UpdateLatestButton();
+    }
+
+    private bool HasSonioxKey()
+    {
+        try
+        {
+            return _secrets.Exists(SecretKeys.SonioxApiKey);   // 키 값은 읽지 않는다
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    // ---- 설정 창(FR-022) ----
+    private async void OnSettingsClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SettingsWindow(_devices, _secrets, _settings) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+
+        var devicesChanged = dialog.SelectedCaptureDeviceId != _settings.CaptureDeviceId
+                             || dialog.SelectedRenderDeviceId != _settings.RenderDeviceId;
+        _settings = _settings with
+        {
+            CaptureDeviceId = dialog.SelectedCaptureDeviceId,
+            RenderDeviceId = dialog.SelectedRenderDeviceId,
+            WhisperModelPath = dialog.SelectedWhisperModelPath,
+            SourceLanguageHint = dialog.SelectedSourceLanguageHint,
+            SonioxModel = dialog.SelectedSonioxModel,
+            CaptionFontSize = dialog.SelectedCaptionFontSize,   // 상단 [글자 −/+]와 같은 설정값(L8)
+        };
+        ApplyFontSize(_settings.CaptionFontSize);
+        _loading = true;   // 설정 창에서 바꾼 원문 힌트를 헤더 콤보에 반영만 한다(엔진 재시작 없음 — 다음 시작부터 적용)
+        FillLanguageCombos();
+        _loading = false;
+        SaveSettings();
+        if (!_session.IsRunning) return;
+
+        // M2: 장치를 바꾸지 않았어도, 실행 중인데 캡처·재생 경로가 빠져 있으면(기본 장치 분리 뒤 같은 "(시스템 기본)"을 다시 확인한 경우 등)
+        // 재조정한다. 장치가 같으면 SetDevicesAsync는 열린 경로를 건드리지 않고 빠진 경로만 다시 연다.
+        var wanted = OutputModeRules.Desired(true, _settings.OutputMode) & (AudioPaths.Capture | AudioPaths.Playback);
+        var pathMissing = (wanted & ~_session.ActivePaths) != AudioPaths.None;
+        if (!devicesChanged && !pathMissing) return;
+
+        try
+        {
+            await _session.SetDevicesAsync(_settings.CaptureDeviceId, _settings.RenderDeviceId);
+        }
+        catch (Exception)
+        {
+            ShowNotice(AudioNotices.EngineFaulted);
+        }
+    }
+
+    // ---- 자막 ----
+    private void OnSessionCaptionUpdated(object? sender, CaptionUpdate update)
+    {
+        try
+        {
+            if (_settings.EngineId == EngineIds.Compare)
+            {
+                if (EnsureRouterConfigured()) _router.Apply(update);
+            }
+            else
+            {
+                _store.Apply(update);
+            }
+        }
+        catch (ArgumentException)
+        {
+            // 공급자가 계약을 어긴 갱신(중복 ID, 번역 상태와 본문 불일치)은 버린다. 목록은 바뀌지 않는다.
+        }
+    }
+
+    private void OnCaptionScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        FollowScroll(e, _tracker, ref _scrollViewer);
+        UpdateLatestButton();
+    }
+
+    private void OnLeftScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        FollowScroll(e, _leftTracker, ref _leftViewer);
+        UpdateLatestButton();
+    }
+
+    private void OnRightScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        FollowScroll(e, _rightTracker, ref _rightViewer);
+        UpdateLatestButton();
+    }
+
+    private static void FollowScroll(ScrollChangedEventArgs e, AutoFollowTracker tracker, ref ScrollViewer? viewer)
+    {
+        if (e.OriginalSource is not ScrollViewer sv) return;
+
+        viewer = sv;
+        if (tracker.OnScrollChanged(e.VerticalOffset, e.VerticalChange, sv.ScrollableHeight,
+                                    e.ExtentHeightChange, e.ViewportHeightChange))
+        {
+            sv.ScrollToEnd();
+        }
+    }
+
+    private void UpdateLatestButton()
+    {
+        var following = CompareView.Visibility == Visibility.Visible
+            ? _leftTracker.IsFollowing && _rightTracker.IsFollowing
+            : _tracker.IsFollowing;
+        LatestButton.Visibility = following ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnLatestClick(object sender, RoutedEventArgs e)
+    {
+        _tracker.Resume();
+        _leftTracker.Resume();
+        _rightTracker.Resume();
+        _scrollViewer?.ScrollToEnd();
+        _leftViewer?.ScrollToEnd();
+        _rightViewer?.ScrollToEnd();
+        LatestButton.Visibility = Visibility.Collapsed;
+    }
+
+    // ---- 비교 모드(FR-012, FR-013) ----
+    /// <summary>좌/우 엔진 이름은 비교 공급자의 지표에서 얻는다(첫 엔진 = 좌). 공급자가 활성일 때만 성공한다.</summary>
+    private bool EnsureRouterConfigured()
+    {
+        if (_router.IsConfigured) return true;
+        if (_session.GetCompareMetrics() is not { } metrics) return false;
+
+        // L4: 두 엔진 이름이 같거나 비어 있으면 SetEngines가 예외를 던져 타이머 틱에서 앱이 종료된다. 예외 없이 고정 문구로 안내한다.
+        if (!_router.TrySetEngines(metrics.Primary.EngineName, metrics.Secondary.EngineName))
+        {
+            ShowNotice(AudioNotices.CompareEngineNamesInvalid);
+            return false;
+        }
+
+        ApplyEngineView();
+        return true;
+    }
+
+    private void OnMetricsTick(object? sender, EventArgs e)
+    {
+        if (CompareView.Visibility == Visibility.Visible) RefreshMetrics();
+    }
+
+    private void RefreshMetrics()
+    {
+        var cpu = _cpuMeter.Sample();
+        if (_session.GetCompareMetrics() is { } metrics)
+        {
+            EnsureRouterConfigured();
+            LeftMetricsText.Text = CompareMetricsText.Engine(metrics.Primary);
+            RightMetricsText.Text = CompareMetricsText.Engine(metrics.Secondary);
+            CompareFooterText.Text = CompareMetricsText.Footer(metrics, cpu);
+        }
+        else
+        {
+            LeftMetricsText.Text = RightMetricsText.Text = "대기 중 — 통역을 시작하면 엔진별 지표가 표시됩니다.";
+            CompareFooterText.Text = StatusBarText.CompareTranslationUnsupported;
+        }
+    }
+
+    // ---- 글자 크기 · 전체화면 ----
+    private void OnFontSmallerClick(object sender, RoutedEventArgs e) => ChangeFontSize(-FontStep);
+
+    private void OnFontLargerClick(object sender, RoutedEventArgs e) => ChangeFontSize(FontStep);
+
+    private void ChangeFontSize(double delta)
+    {
+        var size = Math.Clamp(_settings.CaptionFontSize + delta, MinFontSize, MaxFontSize);
+        if (size == _settings.CaptionFontSize) return;
+
+        _settings = _settings with { CaptionFontSize = size };
+        ApplyFontSize(size);
+        SaveSettings();
+    }
+
+    /// <summary>기본 자막 목록과 비교 화면 목록 2개에 같은 글자 크기를 적용한다(FR-020, AC-10).</summary>
+    private void ApplyFontSize(double size)
+    {
+        CaptionList.FontSize = size;
+        LeftList.FontSize = size;
+        RightList.FontSize = size;
+        FontSizeText.Text = size.ToString("0", CultureInfo.InvariantCulture);
+    }
+
+    private void OnFullScreenClick(object sender, RoutedEventArgs e) => ToggleFullScreen(!_isFullScreen);
+
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && _isFullScreen)
+        {
+            ToggleFullScreen(false);
+            e.Handled = true;
+        }
+    }
+
+    private void ToggleFullScreen(bool enable)
+    {
+        if (enable == _isFullScreen) return;
+
+        if (enable)
+        {
+            _previousStyle = WindowStyle;
+            _previousState = WindowState;
+            WindowStyle = WindowStyle.None;
+            WindowState = WindowState.Normal;   // 이미 최대화였어도 상태 변경이 일어나야 작업 표시줄까지 덮는다
+            WindowState = WindowState.Maximized;
+        }
+        else
+        {
+            WindowStyle = _previousStyle;
+            WindowState = _previousState;
+        }
+
+        _isFullScreen = enable;
+    }
+
+    // ---- 장치 ----
+    private async void OnDeviceChanged(object? sender, DeviceChange change)
+    {
+        try
+        {
+            await _session.HandleDeviceChangeAsync(change);
+        }
+        catch (Exception)
+        {
+            // 장치 알림 처리 실패는 표시할 안전한 문구가 없다(R9). 다음 알림에서 다시 판단한다.
+        }
+    }
+
+    /// <summary>M2: 시스템 기본 장치가 바뀌면 기본 장치를 쓰던 빠진 경로를 복구한다(판단은 DeviceChangeRules).</summary>
+    private async void OnDefaultDeviceChanged(object? sender, EventArgs e)
+    {
+        try
+        {
+            await _session.HandleDefaultDeviceChangedAsync();
+        }
+        catch (Exception)
+        {
+            // 장치 알림 처리 실패는 표시할 안전한 문구가 없다(R9). 다음 알림에서 다시 판단한다.
+        }
+    }
+
+    private void WarnIfSavedDevicesMissing()
+    {
+        var captureMissing = _settings.CaptureDeviceId is { } captureId && _devices.ListCapture().All(d => d.Id != captureId);
+        var renderMissing = _settings.RenderDeviceId is { } renderId && _devices.ListRender().All(d => d.Id != renderId);
+        if (!captureMissing && !renderMissing) return;
+
+        // 시작 시 외부 전송 고지가 이미 떠 있으면 가리지 않고 함께 보인다(PRD 08).
+        ShowNotice(string.IsNullOrEmpty(_lastNotice) ? AudioNotices.SavedDeviceMissing : AudioNotices.SavedDeviceMissing + " / " + _lastNotice);   // N11
+    }
+
+    // ---- 상태줄 (100ms) ----
+    private void OnTimerTick(object? sender, EventArgs e)
+    {
+        var s = _session.GetStatus();
+
+        AudioText.Text = !s.Running ? "오디오: 중지"
+            : !s.ActivePaths.HasFlag(AudioPaths.Capture) ? "오디오: 장치 없음"
+            : s.InputPeak >= SignalThreshold ? "오디오: 신호 있음"
+            : "오디오: 무음";
+        PeakBar.Value = s.Running ? Math.Clamp(s.InputPeak, 0f, 1f) : 0;
+
+        PlaybackText.Text = s.ActivePaths.HasFlag(AudioPaths.Playback) ? $"재생: 켜짐({s.RenderName})" : "재생: 꺼짐";
+
+        var engineState = StatusBarText.EngineState(s.EngineStatus);
+        EngineText.Text = s.EngineName is null
+            ? $"엔진: {engineState}"
+            : $"엔진: {engineState} ({s.EngineName}) · 수신 {s.EngineSentBytes / 1024} KB";
+
+        LatencyText.Text = "지연: " + StatusBarText.Latency(s.LastFinalLatency);
+        TransmitText.Text = EngineTransmission.StatusText(s.EngineId, _settings.EngineId, s.Running);   // 선택과 실제 전송을 구분(M7)
+        DropText.Text = StatusBarText.Drops(s.EngineDroppedChunks, s.PlaybackOverflows, s.EngineQueueLength, AudioSession.EngineQueueCapacity);   // PRD 07 장애 표
+
+        // 포화 감지(R15, FR-023): 직전 틱보다 늘었을 때만 알린다.
+        if (s.EngineDroppedChunks > _lastDropped) ShowNotice(AudioNotices.EngineQueueSaturated);
+        if (s.PlaybackOverflows > _lastOverflows) ShowNotice(AudioNotices.PlaybackBufferSaturated);
+        _lastDropped = s.EngineDroppedChunks;
+        _lastOverflows = s.PlaybackOverflows;
+
+        UpdateControls();
+    }
+
+    private void UpdateControls()
+    {
+        var running = _session.IsRunning || _startPending;
+        StartStopButton.Content = running ? "통역 중지" : "통역 시작";
+        // B2: 중지 뒤 정지 드레인(최대 약 11초) 동안에도 공급자가 살아 있으므로 엔진 선택을 잠근 채 둔다.
+        EngineCombo.IsEnabled = !running && !_session.IsEngineBusy;
+    }
+
+    private void ShowNotice(string text)
+    {
+        if (text == _lastNotice) return;
+        _lastNotice = text;
+        NoticeText.Text = text;
+    }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            _settingsStore.Save(_settings);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 설정 저장 실패는 동작을 막지 않는다. 다음 변경 때 다시 저장한다.
+        }
+    }
+
+    // ---- 종료(R29): 확인 대화상자 없이 정리 후 닫는다 ----
+    /// <summary>
+    /// A1: 첫 닫기는 항상 취소하고 정리를 시작한다. 정리가 끝나면 Closing 핸들러 밖에서 다시 Close()한다.
+    /// 정리가 동기로 끝나는 경우(세션 없음·중지됨)에 Closing 핸들러 안에서 Close()를 부르면 WPF가 무시하고 e.Cancel만 남아
+    /// 첫 닫기가 사라졌다 — 그래서 반드시 Dispatcher로 넘긴다.
+    /// </summary>
+    private void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (_closeApproved) return;
+
+        e.Cancel = true;
+        if (_shuttingDown) return;
+        _shuttingDown = true;
+        _ = ShutdownAsync();
+    }
+
+    private async Task ShutdownAsync()
+    {
+        _timer.Stop();
+        _metricsTimer.Stop();
+        var cleanedUp = false;
+        try
+        {
+            // 제한 시간 안에 못 끝나도 종료는 진행한다(남은 정리는 프로세스 종료가 대신한다).
+            await _session.DisposeAsync().AsTask().WaitAsync(ShutdownTimeout);
+            cleanedUp = true;
+        }
+        catch (Exception)
+        {
+            // 정리 실패·시간 초과가 종료를 막지 않게 한다.
+        }
+
+        try { _devices.Dispose(); } catch (Exception) { /* 위와 같다 */ }
+        try { _self.Dispose(); } catch (Exception) { /* L6: 타이머가 멈춘 뒤라 CPU 측정이 더는 쓰지 않는다 */ }
+        try { SaveSettings(); } catch (Exception) { /* 저장 실패가 창 닫기를 막지 않게 한다 */ }
+        _closeApproved = true;
+        // Closing 핸들러가 반환된 뒤에 실행된다. 정리가 끝나지 않았으면 캡처 장치(마이크)가 열린 채
+        // 프로세스가 남지 않도록 창을 닫은 뒤 프로세스를 끝낸다.
+        _ = Dispatcher.BeginInvoke(new Action(() =>
+        {
+            Close();
+            if (!cleanedUp) Environment.Exit(0);
+        }));
+    }
+}
