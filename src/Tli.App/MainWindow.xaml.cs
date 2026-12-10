@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     private const double MaxFontSize = SettingsInput.MaxFontSize;
     private const double FontStep = SettingsInput.FontStep;
     private const float SignalThreshold = 0.01f;   // A6
+    private const string VirtualCableDownloadUrl = "https://vb-audio.com/Cable/";
     /// <summary>A1: 종료 정리 제한 시간. 펌프 3초 + 공급자 정지 8초 + 해제 3초의 최악 합(14초)보다 짧게 잡아 사용자가 오래 기다리지 않게 한다.</summary>
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(12);
 
@@ -74,6 +75,10 @@ public partial class MainWindow : Window
     private WindowStyle _previousStyle;
     private WindowState _previousState;
     private bool _isFullScreen;
+    private bool _barMode;
+    private Rect _barPreviousBounds;
+    private WindowState _barPreviousState;
+    private ScrollViewer? _barViewer;
     // 기본 출력을 바꾼 동안만 쓴다: 설정이 "(시스템 기본)"이면 캡처는 가상 장치, 재생은 원래 스피커로 보낸다(소리가 맴돌지 않게).
     private string? _captureOverrideId;
     private string? _renderOverrideId;
@@ -91,6 +96,7 @@ public partial class MainWindow : Window
         _session = new AudioSession(_devices, _engines);
 
         CaptionList.ItemsSource = _store.Rows;
+        BarList.ItemsSource = _store.Rows;
         LeftList.ItemsSource = _router.Left.Rows;
         RightList.ItemsSource = _router.Right.Rows;
         TransmitText.Text = EngineTransmission.StatusText(null, _settings.EngineId, false);
@@ -230,6 +236,17 @@ public partial class MainWindow : Window
         var target = string.IsNullOrWhiteSpace(_settings.TargetLanguage) ? "ko" : _settings.TargetLanguage;
         FillLanguageCombo(SourceLangCombo, _settings.SourceLanguageHint, allowAuto: true);
         FillLanguageCombo(TargetLangCombo, target, allowAuto: false);
+        FillLanguageCombo(BarSourceLangCombo, _settings.SourceLanguageHint, allowAuto: true);
+        FillLanguageCombo(BarTargetLangCombo, target, allowAuto: false);
+    }
+
+    /// <summary>일반 창과 자막 바의 언어 선택이 같은 값을 보이도록 맞춘다.</summary>
+    private void SyncLanguageCombos(ComboBox first, ComboBox second, string code)
+    {
+        _loading = true;
+        first.SelectedValue = code;
+        second.SelectedValue = code;
+        _loading = false;
     }
 
     /// <summary>목록에 없는 코드(설정 창에서 직접 입력한 값)는 항목으로 추가해 유지한다.</summary>
@@ -243,17 +260,19 @@ public partial class MainWindow : Window
 
     private async void OnSourceLanguageChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading || SourceLangCombo.SelectedValue is not string code || code == _settings.SourceLanguageHint) return;
+        if (_loading || ((ComboBox)sender).SelectedValue is not string code || code == _settings.SourceLanguageHint) return;
 
         _settings = _settings with { SourceLanguageHint = code };
+        SyncLanguageCombos(SourceLangCombo, BarSourceLangCombo, code);
         await ApplyLanguageChangeAsync();
     }
 
     private async void OnTargetLanguageChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading || TargetLangCombo.SelectedValue is not string code || code == _settings.TargetLanguage) return;
+        if (_loading || ((ComboBox)sender).SelectedValue is not string code || code == _settings.TargetLanguage) return;
 
         _settings = _settings with { TargetLanguage = code };
+        SyncLanguageCombos(TargetLangCombo, BarTargetLangCombo, code);
         await ApplyLanguageChangeAsync();
     }
 
@@ -282,8 +301,9 @@ public partial class MainWindow : Window
     private void ApplyEngineView()
     {
         var compare = _settings.EngineId == EngineIds.Compare;
-        NormalView.Visibility = compare ? Visibility.Collapsed : Visibility.Visible;
-        CompareView.Visibility = compare ? Visibility.Visible : Visibility.Collapsed;
+        NormalView.Visibility = _barMode || compare ? Visibility.Collapsed : Visibility.Visible;
+        CompareView.Visibility = !_barMode && compare ? Visibility.Visible : Visibility.Collapsed;
+        BarModeButton.IsEnabled = !compare;   // 자막 바는 원문+번역 목록을 쓴다. 비교 모드는 엔진별 목록이라 대상이 아니다
         LeftHeaderText.Text = _router.LeftName is { } left ? $"좌: {left} 원문" : "좌: 첫 엔진 원문";
         RightHeaderText.Text = _router.RightName is { } right ? $"우: {right} 원문" : "우: 둘째 엔진 원문";
         if (compare) RefreshMetrics();
@@ -470,6 +490,7 @@ public partial class MainWindow : Window
     private void ApplyFontSize(double size)
     {
         CaptionList.FontSize = size;
+        BarList.FontSize = size;
         LeftList.FontSize = size;
         RightList.FontSize = size;
         FontSizeText.Text = size.ToString("0", CultureInfo.InvariantCulture);
@@ -484,7 +505,85 @@ public partial class MainWindow : Window
             ToggleFullScreen(false);
             e.Handled = true;
         }
+        else if (e.Key == Key.Escape && _barMode)
+        {
+            SetBarMode(false);
+            e.Handled = true;
+        }
     }
+
+    // ---- 자막 바 모드: 작업 표시줄 바로 위에 3줄 높이로 깔고 원문 위·번역 아래로 보인다 ----
+    private void OnBarModeClick(object sender, RoutedEventArgs e) => SetBarMode(!_barMode);
+
+    private void SetBarMode(bool enable)
+    {
+        if (enable == _barMode) return;
+
+        if (enable)
+        {
+            ToggleFullScreen(false);
+            _barPreviousState = WindowState;
+            WindowState = WindowState.Normal;
+            _barPreviousBounds = new Rect(Left, Top, Width, Height);
+
+            TopBar.Visibility = Visibility.Collapsed;
+            StatusBar.Visibility = Visibility.Collapsed;
+            BarView.Visibility = Visibility.Visible;
+            BarPinToggle.IsChecked = true;   // 아직 _barMode가 아니라 핸들러는 아무것도 하지 않는다
+            _barMode = true;
+            ApplyEngineView();
+            ApplyBarPin(true);
+        }
+        else
+        {
+            _barMode = false;
+            Topmost = false;
+            WindowStyle = WindowStyle.SingleBorderWindow;
+            ResizeMode = ResizeMode.CanResize;
+            Left = _barPreviousBounds.Left;
+            Top = _barPreviousBounds.Top;
+            Width = _barPreviousBounds.Width;
+            Height = _barPreviousBounds.Height;
+            WindowState = _barPreviousState;
+
+            BarView.Visibility = Visibility.Collapsed;
+            TopBar.Visibility = Visibility.Visible;
+            StatusBar.Visibility = Visibility.Visible;
+            ApplyEngineView();
+        }
+    }
+
+    private void OnBarPinChanged(object sender, RoutedEventArgs e)
+    {
+        if (_barMode) ApplyBarPin(BarPinToggle.IsChecked == true);
+    }
+
+    /// <summary>고정: 항상 위 + 테두리 없는 바를 작업 표시줄 위에 붙인다. 해제: 제목 표시줄이 있는 일반 창으로 돌려 옮기고 크기를 바꿀 수 있게 한다.</summary>
+    private void ApplyBarPin(bool pinned)
+    {
+        Topmost = pinned;
+        WindowStyle = pinned ? WindowStyle.None : WindowStyle.SingleBorderWindow;
+        ResizeMode = pinned ? ResizeMode.NoResize : ResizeMode.CanResize;
+        BarPinToggle.Content = pinned ? "" : "";   // Segoe MDL2: 고정됨 / 고정
+
+        var area = SystemParameters.WorkArea;
+        var frame = pinned ? 0 : SystemParameters.WindowCaptionHeight + 2 * SystemParameters.ResizeFrameHorizontalBorderHeight;
+        Width = area.Width;
+        Height = Math.Round(_settings.CaptionFontSize * 1.35 * 3 + 14 + frame);   // 자막 3줄
+        Left = area.Left;
+        Top = area.Bottom - Height;
+        _barViewer?.ScrollToEnd();
+    }
+
+    private void OnBarScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.OriginalSource is not ScrollViewer viewer) return;
+
+        _barViewer = viewer;
+        if (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0) viewer.ScrollToEnd();   // 항상 최신 문장을 따라간다
+    }
+
+    private void OnBarMouseDown(object sender, MouseButtonEventArgs e) => DragMove();
 
     private void ToggleFullScreen(bool enable)
     {
@@ -545,7 +644,13 @@ public partial class MainWindow : Window
     private void OfferAudioRouting()
     {
         var cable = DefaultOutputSwitch.FindByName(_devices.ListRender(), "CABLE Input");
-        if (cable is null || !_outputSwitch.NeedsSwitch(cable.Id)) return;
+        if (cable is null)
+        {
+            OfferVirtualCableInstall();
+            return;
+        }
+
+        if (!_outputSwitch.NeedsSwitch(cable.Id)) return;
 
         var answer = MessageBox.Show(this,
             "오디오 설정을 바꾸시겠습니까?\n\nWindows 기본 출력을 'CABLE Input'으로 바꿔 PC 소리를 통역에 연결합니다.\n앱을 끄면 원래대로 되돌립니다.",
@@ -562,6 +667,24 @@ public partial class MainWindow : Window
         {
             try { _outputSwitch.RestorePending(); } catch (Exception) { /* 아래 안내로 충분하다 */ }
             ShowNotice("Windows 오디오 설정을 바꾸지 못했습니다 — 소리 설정에서 직접 바꾸세요.");
+        }
+    }
+
+    /// <summary>가상 오디오 장치가 없으면 설치할지 묻고, 동의하면 내려받기 페이지를 기본 브라우저로 연다. 앱이 직접 내려받거나 설치하지는 않는다.</summary>
+    private void OfferVirtualCableInstall()
+    {
+        var answer = MessageBox.Show(this,
+            "가상 오디오 장치(VB-CABLE)가 설치되어 있지 않습니다. 설치하시겠습니까?\n\n[예]를 누르면 내려받기 페이지가 열립니다. 설치한 뒤 앱을 다시 실행하세요.",
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(VirtualCableDownloadUrl) { UseShellExecute = true });
+        }
+        catch (Exception)
+        {
+            ShowNotice("브라우저를 열지 못했습니다 — " + VirtualCableDownloadUrl + " 에서 VB-CABLE을 내려받으세요.");
         }
     }
 
@@ -610,6 +733,7 @@ public partial class MainWindow : Window
     {
         var running = _session.IsRunning || _startPending;
         StartStopButton.Content = running ? "통역 중지" : "통역 시작";
+        BarStartStopButton.Content = StartStopButton.Content;
         // B2: 중지 뒤 정지 드레인(최대 약 11초) 동안에도 공급자가 살아 있으므로 엔진 선택을 잠근 채 둔다.
         EngineCombo.IsEnabled = !running && !_session.IsEngineBusy;
     }
