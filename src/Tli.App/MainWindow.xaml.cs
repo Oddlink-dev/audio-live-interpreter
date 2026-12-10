@@ -52,8 +52,11 @@ public partial class MainWindow : Window
     private readonly AutoFollowTracker _leftTracker = new();
     private readonly AutoFollowTracker _rightTracker = new();
     private readonly ISecretStore _secrets = new WindowsCredentialStore();   // API 키는 여기에만 저장한다(AppSettings 금지)
+    /// <summary>동의를 받아 Windows 기본 출력을 가상 오디오 장치로 바꾸고 종료 때 되돌린다.</summary>
+    private readonly DefaultOutputSwitch _outputSwitch = new(new WindowsDefaultOutput(),
+        Path.Combine(Path.GetDirectoryName(SettingsStore.DefaultPath)!, "audio-restore.json"));
     private readonly DispatcherTimer _timer;
-    private readonly DispatcherTimer _metricsTimer;                 // 비교 모드 지표 1초 주기(FR-013)
+    private readonly DispatcherTimer _metricsTimer;                // 비교 모드 지표 1초 주기(FR-013)
     private readonly ProcessCpuMeter _cpuMeter;
     private readonly Process _self = Process.GetCurrentProcess();   // CPU 측정용 핸들. 종료 시 Dispose한다.
 
@@ -71,10 +74,14 @@ public partial class MainWindow : Window
     private WindowStyle _previousStyle;
     private WindowState _previousState;
     private bool _isFullScreen;
+    // 기본 출력을 바꾼 동안만 쓴다: 설정이 "(시스템 기본)"이면 캡처는 가상 장치, 재생은 원래 스피커로 보낸다(소리가 맴돌지 않게).
+    private string? _captureOverrideId;
+    private string? _renderOverrideId;
 
     public MainWindow()
     {
         InitializeComponent();
+        try { _outputSwitch.RestorePending(); } catch (Exception) { /* 지난 실행이 되돌리지 못하고 끝났을 때의 복구. 실패해도 시작은 한다 */ }
 
         _settingsStore = new SettingsStore(SettingsStore.DefaultPath);
         _settings = _settingsStore.Load();
@@ -119,7 +126,11 @@ public partial class MainWindow : Window
         _metricsTimer.Start();
 
         Closing += OnWindowClosing;
-        Loaded += (_, _) => WarnIfSavedDevicesMissing();
+        Loaded += (_, _) =>
+        {
+            OfferAudioRouting();
+            WarnIfSavedDevicesMissing();
+        };
 
         _loading = false;
         ApplyEngineView();
@@ -156,7 +167,7 @@ public partial class MainWindow : Window
                 UpdateControls();
                 try
                 {
-                    await _session.StartAsync(_settings.OutputMode, _settings.EngineId, _settings.CaptureDeviceId, _settings.RenderDeviceId);
+                    await _session.StartAsync(_settings.OutputMode, _settings.EngineId, EffectiveCaptureId, EffectiveRenderId);
                 }
                 finally
                 {
@@ -323,7 +334,7 @@ public partial class MainWindow : Window
 
         try
         {
-            await _session.SetDevicesAsync(_settings.CaptureDeviceId, _settings.RenderDeviceId);
+            await _session.SetDevicesAsync(EffectiveCaptureId, EffectiveRenderId);
         }
         catch (Exception)
         {
@@ -522,6 +533,38 @@ public partial class MainWindow : Window
         }
     }
 
+    // ---- Windows 기본 출력 자동 전환 ----
+    private string? EffectiveCaptureId => _settings.CaptureDeviceId ?? _captureOverrideId;
+
+    private string? EffectiveRenderId => _settings.RenderDeviceId ?? _renderOverrideId;
+
+    /// <summary>
+    /// 가상 오디오 장치(CABLE Input)가 있고 기본 출력이 아직 그것이 아니면 바꿀지 묻는다. 동의하면 바꾸고 종료 때 되돌린다.
+    /// 장치가 없거나 이미 기본 출력이면 묻지 않는다(되돌릴 것도 없다).
+    /// </summary>
+    private void OfferAudioRouting()
+    {
+        var cable = DefaultOutputSwitch.FindByName(_devices.ListRender(), "CABLE Input");
+        if (cable is null || !_outputSwitch.NeedsSwitch(cable.Id)) return;
+
+        var answer = MessageBox.Show(this,
+            "오디오 설정을 바꾸시겠습니까?\n\nWindows 기본 출력을 'CABLE Input'으로 바꿔 PC 소리를 통역에 연결합니다.\n앱을 끄면 원래대로 되돌립니다.",
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+
+        try
+        {
+            _renderOverrideId = _outputSwitch.Switch(cable.Id);
+            _captureOverrideId = DefaultOutputSwitch.FindByName(_devices.ListCapture(), "CABLE Output")?.Id;
+            ShowNotice("Windows 기본 출력을 CABLE Input으로 바꿨습니다 — 앱을 끄면 원래대로 되돌립니다.");
+        }
+        catch (Exception)
+        {
+            try { _outputSwitch.RestorePending(); } catch (Exception) { /* 아래 안내로 충분하다 */ }
+            ShowNotice("Windows 오디오 설정을 바꾸지 못했습니다 — 소리 설정에서 직접 바꾸세요.");
+        }
+    }
+
     private void WarnIfSavedDevicesMissing()
     {
         var captureMissing = _settings.CaptureDeviceId is { } captureId && _devices.ListCapture().All(d => d.Id != captureId);
@@ -610,6 +653,7 @@ public partial class MainWindow : Window
     {
         _timer.Stop();
         _metricsTimer.Stop();
+        try { _outputSwitch.RestorePending(); } catch (Exception) { /* 되돌리기 실패가 종료를 막지 않게 한다. 상태 파일이 남으면 다음 실행 때 다시 시도한다 */ }
         var cleanedUp = false;
         try
         {
