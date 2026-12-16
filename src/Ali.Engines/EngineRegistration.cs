@@ -38,7 +38,7 @@ public static class EngineRegistration
 
         catalog.Register(
             new EngineOption(EngineIds.Cohere, "Cohere Transcribe 2 Nano (원격 서버 · 번역)", IsSupported: true),
-            () => CreateCohereRemote(settings()));
+            () => CreateCohereRemote(settings(), secrets));
     }
 
     private static SonioxSpeechProvider CreateSoniox(AppSettings settings, ISecretStore secrets)
@@ -74,28 +74,20 @@ public static class EngineRegistration
         });
     }
 
-    private static CohereRemoteSpeechProvider CreateCohereRemote(AppSettings settings)
+    private static CohereRemoteSpeechProvider CreateCohereRemote(AppSettings settings, ISecretStore secrets)
     {
-        Uri endpoint;
-        if (SettingsInput.TryNormalizeWebSocketUrl(settings.RemoteServerUrl, out var normalized))
-        {
-            endpoint = new Uri(normalized, UriKind.Absolute);
-        }
-        else if (Uri.TryCreate((settings.RemoteServerUrl ?? string.Empty).Trim(), UriKind.Absolute, out var parsed))
-        {
-            endpoint = parsed;
-        }
-        else
-        {
-            endpoint = new Uri("invalid://invalid", UriKind.Absolute);
-        }
+        Uri endpoint = SettingsInput.TryNormalizeWebSocketUrl(settings.RemoteServerUrl, out var normalized)
+            ? new Uri(normalized, UriKind.Absolute)
+            : new Uri("invalid://invalid", UriKind.Absolute);
 
-        return new CohereRemoteSpeechProvider(new CohereRemoteOptions
-        {
-            Endpoint = endpoint,
-            SourceLanguageHint = settings.SourceLanguageHint,
-            TargetLanguage = TargetOf(settings),
-        });
+        return new CohereRemoteSpeechProvider(
+            new CohereRemoteOptions
+            {
+                Endpoint = endpoint,
+                SourceLanguageHint = settings.SourceLanguageHint,
+                TargetLanguage = TargetOf(settings),
+            },
+            secrets);
     }
 
     /// <summary>원문 힌트(비면 en)와 번역 언어. 둘이 같으면 하나만 보낸다.</summary>

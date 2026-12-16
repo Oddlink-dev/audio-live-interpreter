@@ -1,6 +1,9 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using Microsoft.Win32;
 using Ali.App.Audio;
 using Ali.Core.Engines;
@@ -28,12 +31,191 @@ public sealed record DeviceChoice(string? Id, string Name)
 /// </summary>
 public partial class SettingsWindow : Window
 {
+    private sealed record SecretSlotSpec(
+        string SecretKey,
+        string StoredStatus,
+        string MissingStatus,
+        string UnknownStatus,
+        string EmptyInputError,
+        bool TrimInput,
+        Func<string, bool>? Validator = null,
+        string? InvalidFormatError = null);
+
+    private sealed class SecretFieldSlot
+    {
+        private readonly ISecretStore _secrets;
+        private readonly SecretSlotSpec _spec;
+        private readonly PasswordBox _passwordBox;
+        private readonly TextBox _visibleBox;
+        private readonly ToggleButton _showToggle;
+        private readonly TextBlock _statusText;
+        private readonly TextBlock _errorText;
+
+        public SecretFieldSlot(
+            ISecretStore secrets,
+            SecretSlotSpec spec,
+            PasswordBox passwordBox,
+            TextBox visibleBox,
+            ToggleButton showToggle,
+            TextBlock statusText,
+            TextBlock errorText)
+        {
+            _secrets = secrets;
+            _spec = spec;
+            _passwordBox = passwordBox;
+            _visibleBox = visibleBox;
+            _showToggle = showToggle;
+            _statusText = statusText;
+            _errorText = errorText;
+        }
+
+        private bool IsVisible => _showToggle.IsChecked == true;
+
+        private string ReadRawInput() => IsVisible ? _visibleBox.Text : _passwordBox.Password;
+
+        public void SyncVisibility()
+        {
+            if (IsVisible)
+            {
+                _visibleBox.Text = _passwordBox.Password;
+            }
+            else
+            {
+                _passwordBox.Password = _visibleBox.Text;
+                _visibleBox.Clear();
+            }
+
+            _visibleBox.Visibility = IsVisible ? Visibility.Visible : Visibility.Collapsed;
+            _passwordBox.Visibility = IsVisible ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        /// <summary>입력란을 모두 비우고 가린 상태로 되돌린다.</summary>
+        public void Clear()
+        {
+            _visibleBox.Clear();
+            _passwordBox.Clear();
+            _showToggle.IsChecked = false;   // Unchecked 처리에서 빈 값이 복사된다
+            _visibleBox.Visibility = Visibility.Collapsed;
+            _passwordBox.Visibility = Visibility.Visible;
+        }
+
+        /// <summary>저장 전 형식 검증만 수행한다. 비어 있으면 value=null로 통과한다.</summary>
+        public bool TryPreparePending(out string? value, out string? errorMessage)
+        {
+            var raw = ReadRawInput();
+            var candidate = _spec.TrimInput ? raw.Trim() : raw;
+            if (candidate.Length == 0)
+            {
+                value = null;
+                errorMessage = null;
+                return true;
+            }
+
+            if (_spec.Validator is not null && !_spec.Validator(candidate))
+            {
+                value = null;
+                errorMessage = _spec.InvalidFormatError;
+                return false;
+            }
+
+            value = candidate;
+            errorMessage = null;
+            return true;
+        }
+
+        /// <summary>저장 성공 시 true. 실패하면 고정 문구만 표시하고 입력은 남긴다.</summary>
+        public bool Save(string value)
+        {
+            try
+            {
+                _secrets.Set(_spec.SecretKey, value);
+                Clear();   // 화면에는 시크릿을 다시 채우지 않는다
+                return true;
+            }
+            catch (Exception)
+            {
+                _errorText.Text = KeyStoreFailed;
+                return false;
+            }
+            finally
+            {
+                RefreshStatus();
+            }
+        }
+
+        public void HandleSaveClick()
+        {
+            _errorText.Text = string.Empty;
+            if (!TryPreparePending(out var value, out var errorMessage))
+            {
+                _errorText.Text = errorMessage!;
+                return;
+            }
+
+            if (value is null)
+            {
+                _errorText.Text = _spec.EmptyInputError;
+                return;
+            }
+
+            Save(value);
+        }
+
+        public void HandleDeleteClick()
+        {
+            _errorText.Text = string.Empty;
+            try
+            {
+                _secrets.Delete(_spec.SecretKey);
+                Clear();
+            }
+            catch (Exception)
+            {
+                _errorText.Text = KeyStoreFailed;
+            }
+
+            RefreshStatus();
+        }
+
+        public void RefreshStatus()
+        {
+            try
+            {
+                _statusText.Text = _secrets.Exists(_spec.SecretKey) ? _spec.StoredStatus : _spec.MissingStatus;
+            }
+            catch (Exception)
+            {
+                _statusText.Text = _spec.UnknownStatus;
+            }
+        }
+    }
+
     private const string SystemDefaultName = "(시스템 기본)";
     internal const string MissingDeviceName = "(연결 안 됨) 저장된 장치";
     private const string KeyStoreFailed = "키 저장소에 접근하지 못했습니다 — Windows 자격 증명 관리자를 확인하세요.";
 
+    private static readonly SecretSlotSpec SonioxKeySpec = new(
+        SecretKeys.SonioxApiKey,
+        StoredStatus: "API 키: 저장됨",
+        MissingStatus: "API 키: 없음",
+        UnknownStatus: "API 키: 확인 불가",
+        EmptyInputError: "저장할 API 키를 입력하세요.",
+        TrimInput: true);
+
+    private static readonly SecretSlotSpec RemoteTokenSpec = new(
+        SecretKeys.RemoteServerToken,
+        StoredStatus: "접속 토큰: 저장됨",
+        MissingStatus: "접속 토큰: 없음",
+        UnknownStatus: "접속 토큰: 확인 불가",
+        EmptyInputError: "저장할 접속 토큰을 입력하세요.",
+        TrimInput: false,
+        Validator: RemoteTokenFormat.IsValid,
+        InvalidFormatError: RemoteTokenFormat.InvalidTokenNotice);
+
     private readonly IAudioDeviceLister _devices;
     private readonly ISecretStore _secrets;
+    private readonly SecretFieldSlot _sonioxKeySlot;
+    private readonly SecretFieldSlot _remoteTokenSlot;
 
     public SettingsWindow(DeviceCatalog devices, ISecretStore secrets, AppSettings current)
         : this((IAudioDeviceLister)devices, secrets, current)
@@ -46,6 +228,23 @@ public partial class SettingsWindow : Window
         _secrets = secrets;
         InitializeComponent();
         MaxHeight = SystemParameters.WorkArea.Height;   // A4: 작은 화면에서는 창을 화면에 맞추고 본문을 스크롤한다([확인]/[취소]는 항상 보인다)
+
+        _sonioxKeySlot = new SecretFieldSlot(
+            _secrets,
+            SonioxKeySpec,
+            ApiKeyBox,
+            ApiKeyTextBox,
+            ShowKeyToggle,
+            KeyStatusText,
+            ErrorText);
+        _remoteTokenSlot = new SecretFieldSlot(
+            _secrets,
+            RemoteTokenSpec,
+            RemoteTokenBox,
+            RemoteTokenTextBox,
+            ShowRemoteTokenToggle,
+            RemoteTokenStatusText,
+            ErrorText);
 
         DisclosureText.Text = EngineTransmission.SonioxDisclosure;
         SonioxModelBox.Text = current.SonioxModel;
@@ -65,7 +264,8 @@ public partial class SettingsWindow : Window
         var renderMissing = FillDevices(RenderCombo, _devices.ListRender(), current.RenderDeviceId);
         DeviceNoticeText.Text = captureMissing || renderMissing ? AudioNotices.SavedDeviceMissing : string.Empty;   // N11
 
-        RefreshKeyStatus();
+        _sonioxKeySlot.RefreshStatus();
+        _remoteTokenSlot.RefreshStatus();
     }
 
     public string? SelectedCaptureDeviceId { get; private set; }   // null = "(시스템 기본)"
@@ -115,95 +315,23 @@ public partial class SettingsWindow : Window
     private void UpdateFontSizeText() =>
         FontSizeValueText.Text = FontSizeSlider.Value.ToString("0", CultureInfo.InvariantCulture);
 
-    // ---- Soniox 키(FR-022, AC-08) ----
-    private bool KeyVisible => ShowKeyToggle.IsChecked == true;
+    // ---- 시크릿 슬롯: Soniox API 키 & 원격 서버 접속 토큰 (FR-022, AC-08) ----
+    private void OnShowKeyToggled(object sender, RoutedEventArgs e) => _sonioxKeySlot.SyncVisibility();
 
-    /// <summary>입력 중인 키(공백 제외). 저장된 키는 읽지 않는다.</summary>
-    private string PendingKey => (KeyVisible ? ApiKeyTextBox.Text : ApiKeyBox.Password).Trim();
+    private void OnSaveKeyClick(object sender, RoutedEventArgs e) => _sonioxKeySlot.HandleSaveClick();
 
-    private void OnShowKeyToggled(object sender, RoutedEventArgs e)
+    private void OnDeleteKeyClick(object sender, RoutedEventArgs e) => _sonioxKeySlot.HandleDeleteClick();
+
+    private void OnShowRemoteTokenToggled(object sender, RoutedEventArgs e) => _remoteTokenSlot.SyncVisibility();
+
+    private void OnSaveRemoteTokenClick(object sender, RoutedEventArgs e) => _remoteTokenSlot.HandleSaveClick();
+
+    private void OnDeleteRemoteTokenClick(object sender, RoutedEventArgs e) => _remoteTokenSlot.HandleDeleteClick();
+
+    private void ClearAllSecretInputs()
     {
-        if (KeyVisible)
-        {
-            ApiKeyTextBox.Text = ApiKeyBox.Password;
-        }
-        else
-        {
-            ApiKeyBox.Password = ApiKeyTextBox.Text;
-            ApiKeyTextBox.Clear();
-        }
-
-        ApiKeyTextBox.Visibility = KeyVisible ? Visibility.Visible : Visibility.Collapsed;
-        ApiKeyBox.Visibility = KeyVisible ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    /// <summary>입력란을 모두 비우고 가린 상태로 되돌린다.</summary>
-    private void ClearKeyInput()
-    {
-        ApiKeyTextBox.Clear();
-        ApiKeyBox.Clear();
-        ShowKeyToggle.IsChecked = false;   // Unchecked 처리에서 빈 값이 복사된다
-    }
-
-    /// <summary>저장 성공 시 true. 실패하면 고정 문구만 표시하고 입력은 남긴다.</summary>
-    private bool SaveKey(string key)
-    {
-        try
-        {
-            _secrets.Set(SecretKeys.SonioxApiKey, key);
-            ClearKeyInput();   // 화면에는 키를 다시 채우지 않는다
-            return true;
-        }
-        catch (Exception)
-        {
-            ErrorText.Text = KeyStoreFailed;
-            return false;
-        }
-        finally
-        {
-            RefreshKeyStatus();
-        }
-    }
-
-    private void OnSaveKeyClick(object sender, RoutedEventArgs e)
-    {
-        ErrorText.Text = string.Empty;
-        var key = PendingKey;
-        if (key.Length == 0)
-        {
-            ErrorText.Text = "저장할 API 키를 입력하세요.";
-            return;
-        }
-
-        SaveKey(key);
-    }
-
-    private void OnDeleteKeyClick(object sender, RoutedEventArgs e)
-    {
-        ErrorText.Text = string.Empty;
-        try
-        {
-            _secrets.Delete(SecretKeys.SonioxApiKey);
-            ClearKeyInput();
-        }
-        catch (Exception)
-        {
-            ErrorText.Text = KeyStoreFailed;
-        }
-
-        RefreshKeyStatus();
-    }
-
-    private void RefreshKeyStatus()
-    {
-        try
-        {
-            KeyStatusText.Text = _secrets.Exists(SecretKeys.SonioxApiKey) ? "API 키: 저장됨" : "API 키: 없음";
-        }
-        catch (Exception)
-        {
-            KeyStatusText.Text = "API 키: 확인 불가";
-        }
+        _sonioxKeySlot.Clear();
+        _remoteTokenSlot.Clear();
     }
 
     // ---- Whisper 모델 ----
@@ -248,15 +376,29 @@ public partial class SettingsWindow : Window
             : null;
     }
 
-    // ---- 확인 ----
+    // ---- 확인 · 취소 · 닫기 ----
     private void OnOkClick(object sender, RoutedEventArgs e)
     {
         if (TryApplyInput()) DialogResult = true;
     }
 
+    private void OnCancelClick(object sender, RoutedEventArgs e) => ClearAllSecretInputs();
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        ClearAllSecretInputs();
+        base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        ClearAllSecretInputs();
+        base.OnClosed(e);
+    }
+
     /// <summary>
     /// [확인]의 검증과 값 수집. 성공하면 Selected*를 채우고 true — 창을 닫는 것은 호출자(OnOkClick)다. 테스트가 모달 표시 없이 부를 수 있게 분리했다.
-    /// 입력란에 저장하지 않은 API 키가 있으면 여기서 저장한다(M4). 저장에 실패하면 고정 문구를 보이고 false를 돌려 창을 닫지 않는다.
+    /// 모든 입력 형식 검증(URL·언어·모델·회의록 경로·API 키·원격 토큰)을 먼저 마친 뒤에만 시크릿을 저장해 부분 저장을 막는다.
     /// </summary>
     internal bool TryApplyInput()
     {
@@ -284,9 +426,21 @@ public partial class SettingsWindow : Window
             return false;
         }
 
+        if (!_sonioxKeySlot.TryPreparePending(out var pendingKey, out var sonioxError))
+        {
+            ErrorText.Text = sonioxError!;
+            return false;
+        }
+
+        if (!_remoteTokenSlot.TryPreparePending(out var pendingRemoteToken, out var remoteTokenError))
+        {
+            ErrorText.Text = remoteTokenError!;
+            return false;
+        }
+
         ErrorText.Text = string.Empty;
-        var pendingKey = PendingKey;
-        if (pendingKey.Length > 0 && !SaveKey(pendingKey)) return false;
+        if (pendingKey is not null && !_sonioxKeySlot.Save(pendingKey)) return false;
+        if (pendingRemoteToken is not null && !_remoteTokenSlot.Save(pendingRemoteToken)) return false;
 
         SelectedCaptureDeviceId = (CaptureCombo.SelectedItem as DeviceChoice)?.Id;
         SelectedRenderDeviceId = (RenderCombo.SelectedItem as DeviceChoice)?.Id;

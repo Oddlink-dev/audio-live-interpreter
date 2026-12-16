@@ -70,7 +70,24 @@
                 <TextBlock Text="WebSocket 서버 주소 (비우면 기본 주소 사용)"/>
                 <TextBox x:Name="RemoteServerUrlBox" Margin="0,2,0,0"/>
                 <TextBlock TextWrapping="Wrap" Foreground="#666666" Margin="0,4,0,0"
-                           Text="예: ws://100.92.119.24:8790/ws/transcribe (사설 서버 연결용)"/>
+                           Text="예: wss://ali.oddlink.kr/ws/transcribe (외부 도메인은 wss:// 필수) · ws://100.92.119.24:8790/ws/transcribe (사설 Tailscale 연결용)"/>
+                <TextBlock Text="접속 토큰" Margin="0,8,0,0"/>
+                <Grid Margin="0,2,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <PasswordBox x:Name="RemoteTokenBox" Grid.Column="0" VerticalContentAlignment="Center"/>
+                    <TextBox x:Name="RemoteTokenTextBox" Grid.Column="0" VerticalContentAlignment="Center" Visibility="Collapsed" IsUndoEnabled="False"/>
+                    <ToggleButton x:Name="ShowRemoteTokenToggle" Grid.Column="1" Content="토큰 보기" Margin="6,0,0,0" Padding="12,3"
+                                  Checked="OnShowRemoteTokenToggled" Unchecked="OnShowRemoteTokenToggled"/>
+                    <Button x:Name="SaveRemoteTokenButton" Grid.Column="2" Content="저장" Margin="6,0,0,0" Padding="12,3" Click="OnSaveRemoteTokenClick"/>
+                    <Button x:Name="DeleteRemoteTokenButton" Grid.Column="3" Content="삭제" Margin="6,0,0,0" Padding="12,3" Click="OnDeleteRemoteTokenClick"/>
+                </Grid>
+                <TextBlock Text="[토큰 보기]는 지금 입력 중인 값만 보여 줍니다. 저장된 토큰은 다시 표시하지 않습니다." TextWrapping="Wrap" Foreground="#666666" Margin="0,2,0,0"/>
+                <TextBlock x:Name="RemoteTokenStatusText" Margin="0,4,0,0"/>
             </StackPanel>
         </GroupBox>
 
@@ -128,7 +145,7 @@
 
     <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="14,10,14,14">
         <Button x:Name="OkButton" Content="확인" IsDefault="True" MinWidth="80" Padding="10,4" Click="OnOkClick"/>
-        <Button Content="취소" IsCancel="True" MinWidth="80" Padding="10,4" Margin="8,0,0,0"/>
+        <Button x:Name="CancelButton" Content="취소" IsCancel="True" MinWidth="80" Padding="10,4" Margin="8,0,0,0" Click="OnCancelClick"/>
     </StackPanel>
     </Grid>
 </Window>

@@ -116,7 +116,13 @@ public class SettingsTests : IDisposable
     [InlineData("", "ws://100.92.119.24:8790/ws/transcribe")]
     [InlineData("   ", "ws://100.92.119.24:8790/ws/transcribe")]
     [InlineData("ws://100.92.119.24:8790/ws/transcribe", "ws://100.92.119.24:8790/ws/transcribe")]
+    [InlineData("ws://100.64.0.1:8790/ws/transcribe", "ws://100.64.0.1:8790/ws/transcribe")]
+    [InlineData("ws://100.127.255.254:8790/ws/transcribe", "ws://100.127.255.254:8790/ws/transcribe")]
+    [InlineData("ws://127.0.0.1:8790/ws/transcribe", "ws://127.0.0.1:8790/ws/transcribe")]
+    [InlineData("ws://127.1.2.3:8790/ws/transcribe", "ws://127.1.2.3:8790/ws/transcribe")]
+    [InlineData("ws://[::1]:8790/ws/transcribe", "ws://[::1]:8790/ws/transcribe")]
     [InlineData("  wss://nano.internal:8443/ws/transcribe  ", "wss://nano.internal:8443/ws/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe", "wss://ali.oddlink.kr/ws/transcribe")]
     [InlineData("WS://LocalHost:8790/ws/transcribe", "ws://localhost:8790/ws/transcribe")]
     public void TryNormalizeWebSocketUrl_ValidOrBlank_Normalizes(string? input, string expected)
     {
@@ -135,11 +141,77 @@ public class SettingsTests : IDisposable
     [InlineData("ws://:8790/ws/transcribe")]
     [InlineData("ws://host with space/ws")]
     [InlineData("not-a-url")]
+    [InlineData("ws://ali.oddlink.kr/ws/transcribe")]
+    [InlineData("ws://8.8.8.8:8790/ws/transcribe")]
+    [InlineData("ws://192.168.1.10:8790/ws/transcribe")]
+    [InlineData("ws://10.0.0.1:8790/ws/transcribe")]
+    [InlineData("ws://172.16.0.1:8790/ws/transcribe")]
+    [InlineData("ws://100.63.255.254:8790/ws/transcribe")]
+    [InlineData("ws://100.128.0.1:8790/ws/transcribe")]
+    [InlineData("ws://[fd7a:115c:a1e0::1]:8790/ws/transcribe")]
+    [InlineData("ws://[::ffff:100.92.119.24]:8790/ws/transcribe")]
+    [InlineData("ws://[::ffff:127.0.0.1]:8790/ws/transcribe")]
+    [InlineData("ws://[6440::1]:8790/ws/transcribe")]
+    [InlineData("ws://localhost.:8790/ws/transcribe")]
+    [InlineData("wss://ali.oddlink.kr./ws/transcribe")]
+    [InlineData("wss://@ali.oddlink.kr/ws/transcribe")]
+    [InlineData("wss://user:pass@ali.oddlink.kr/ws/transcribe")]
+    [InlineData("ws://user@100.92.119.24:8790/ws/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe?token=abc")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe?")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe#frag")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe#")]
+    [InlineData("wss://ali.oddlink.kr:0/ws/transcribe")]
+    [InlineData("ws://100.92.119.24:0/ws/transcribe")]
+    [InlineData(@"wss://ali.oddlink.kr\ws\transcribe")]
+    [InlineData(@"wss://ali.oddlink.kr/ws\transcribe")]
+    [InlineData("ws://[fe80::1%eth0]:8790/ws/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/ws%2Ftranscribe")]
+    [InlineData("wss://ali.oddlink.kr/ws\u200B/transcribe")]
+    [InlineData("\u200Bwss://ali.oddlink.kr/ws/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/\u202Ews/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/ws\0/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/ws\t/transcribe")]
     public void TryNormalizeWebSocketUrl_Invalid_ReturnsFalse(string input)
     {
         var ok = SettingsInput.TryNormalizeWebSocketUrl(input, out var normalized);
 
         Assert.False(ok);
         Assert.Equal(string.Empty, normalized);
+    }
+
+    [Fact]
+    public void WebSocketUriHelpers_EnforceAllowedAndPrivateBoundaries()
+    {
+        Assert.Contains("wss://", SettingsInput.InvalidRemoteServerUrl);
+
+        Assert.False(SettingsInput.IsAllowedWebSocketUri(null));
+        Assert.False(SettingsInput.IsAllowedWebSocketUri(new Uri("/ws/transcribe", UriKind.Relative)));
+        Assert.False(SettingsInput.IsAllowedWebSocketUri(new Uri("wss://@ali.oddlink.kr/ws/transcribe")));
+        Assert.False(SettingsInput.IsAllowedWebSocketUri(new Uri("ws://[::1%lo0]:8790/ws/transcribe")));
+        Assert.False(SettingsInput.IsAllowedWebSocketUri(new Uri(@"wss://ali.oddlink.kr/ws\transcribe")));
+        Assert.False(SettingsInput.IsAllowedWebSocketUri(new Uri("ws://[::ffff:100.92.119.24]:8790/ws/transcribe")));
+        Assert.False(SettingsInput.IsAllowedWebSocketUri(new Uri("ws://[6440::1]:8790/ws/transcribe")));
+        Assert.True(SettingsInput.IsAllowedWebSocketUri(new Uri("wss://ali.oddlink.kr/ws/transcribe")));
+        Assert.True(SettingsInput.IsAllowedWebSocketUri(new Uri("ws://100.92.119.24:8790/ws/transcribe")));
+
+        Assert.False(SettingsInput.IsPrivateWebSocketUri(null));
+        Assert.False(SettingsInput.IsPrivateWebSocketUri(new Uri("http://localhost:8790/ws/transcribe")));
+        Assert.True(SettingsInput.IsPrivateWebSocketUri(new Uri("ws://localhost:8790/ws/transcribe")));
+        Assert.True(SettingsInput.IsPrivateWebSocketUri(new Uri("ws://127.0.0.1:8790/ws/transcribe")));
+        Assert.True(SettingsInput.IsPrivateWebSocketUri(new Uri("ws://[::1]:8790/ws/transcribe")));
+        Assert.True(SettingsInput.IsPrivateWebSocketUri(new Uri("wss://100.92.119.24:8790/ws/transcribe")));
+        Assert.False(SettingsInput.IsPrivateWebSocketUri(new Uri("wss://ali.oddlink.kr/ws/transcribe")));
+        Assert.False(SettingsInput.IsPrivateWebSocketUri(new Uri("ws://192.168.1.10:8790/ws/transcribe")));
+        Assert.False(SettingsInput.IsPrivateWebSocketUri(new Uri("ws://[::ffff:100.92.119.24]:8790/ws/transcribe")));
+        Assert.False(SettingsInput.IsPrivateWebSocketUri(new Uri("ws://[6440::1]:8790/ws/transcribe")));
+
+        Assert.True(SettingsInput.IsPrivateWebSocketUrl(null));
+        Assert.True(SettingsInput.IsPrivateWebSocketUrl(""));
+        Assert.True(SettingsInput.IsPrivateWebSocketUrl("   "));
+        Assert.True(SettingsInput.IsPrivateWebSocketUrl("ws://100.92.119.24:8790/ws/transcribe"));
+        Assert.False(SettingsInput.IsPrivateWebSocketUrl("wss://ali.oddlink.kr/ws/transcribe"));
+        Assert.False(SettingsInput.IsPrivateWebSocketUrl("ws://ali.oddlink.kr/ws/transcribe"));
+        Assert.False(SettingsInput.IsPrivateWebSocketUrl("not-a-url"));
     }
 }

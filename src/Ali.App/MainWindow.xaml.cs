@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private const double FontStep = SettingsInput.FontStep;
     private const float SignalThreshold = 0.01f;   // A6
     private const string VirtualCableDownloadUrl = "https://vb-audio.com/Cable/";
+    internal const string CohereExternalDisclosure = "Cohere 원격 서버(공용 도메인) 모드는 회의 음성을 외부 서버(wss://)로 암호화 전송합니다. 회사 보안 승인 후에만 사용하세요.";
     /// <summary>A1: 종료 정리 제한 시간. 펌프 3초 + 공급자 정지 8초 + 해제 3초의 최악 합(14초)보다 짧게 잡아 사용자가 오래 기다리지 않게 한다.</summary>
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(12);
 
@@ -141,7 +142,7 @@ public partial class MainWindow : Window
         BarList.ItemsSource = _store.Rows;
         LeftList.ItemsSource = _router.Left.Rows;
         RightList.ItemsSource = _router.Right.Rows;
-        TransmitText.Text = EngineTransmission.StatusText(null, _settings.EngineId, false);
+        TransmitText.Text = EngineTransmission.StatusText(null, _settings.EngineId, false, _settings.RemoteServerUrl);
         ApplyFontSize(_settings.CaptionFontSize);   // 기본 목록과 비교 목록 2개 모두(FR-020)
 
         EngineCombo.ItemsSource = _engines.All;
@@ -149,7 +150,11 @@ public partial class MainWindow : Window
         var engineOption = _engines.All.FirstOrDefault(e => e.Id == _settings.EngineId && e.IsSupported)
                            ?? _engines.All.First(e => e.IsSupported);
         EngineCombo.SelectedItem = engineOption;
-        if (engineOption.Id != _settings.EngineId) _settings = _settings with { EngineId = engineOption.Id };
+        if (engineOption.Id != _settings.EngineId)
+        {
+            _settings = _settings with { EngineId = engineOption.Id };
+            TransmitText.Text = EngineTransmission.StatusText(null, _settings.EngineId, false, _settings.RemoteServerUrl);
+        }
         ModeCombo.SelectedValue = _settings.OutputMode;
         FillLanguageCombos();
 
@@ -184,8 +189,8 @@ public partial class MainWindow : Window
         ApplyEngineView();
         UpdateControls();
 
-        // 외부 전송 고지(PRD 08): 저장된 엔진이 Soniox(또는 비교)인 채로 켜도 시작 시점에 고지한다.
-        if (EngineTransmission.SendsExternally(_settings.EngineId)) ShowNotice(EngineTransmission.SonioxDisclosure);
+        // 외부 전송 고지(PRD 08): 저장된 엔진이 Soniox(비교 포함) 또는 공용 원격 서버(Cohere)인 채로 켜도 시작 시점에 고지한다.
+        if (ResolveExternalDisclosure(_settings.EngineId, _settings.RemoteServerUrl) is { } disclosure) ShowNotice(disclosure);
     }
 
     // ---- 세션 시작/중지: _session.StartAsync는 이 핸들러에서만 호출한다 ----
@@ -222,7 +227,7 @@ public partial class MainWindow : Window
                 {
                     var preflight = RunPreflight();
                     if (preflight.Notices.Count > 0) ShowNotice(string.Join(" / ", preflight.Notices));
-                    else if (EngineTransmission.SendsExternally(_settings.EngineId)) ShowNotice(EngineTransmission.SonioxDisclosure);
+                    else if (ResolveExternalDisclosure(_settings.EngineId, _settings.RemoteServerUrl) is { } disclosure) ShowNotice(disclosure);
                     if (!preflight.CanStart) return;
                 }
 
@@ -302,11 +307,11 @@ public partial class MainWindow : Window
         _settings = _settings with { EngineId = option.Id };
         SaveSettings(explicitUserChange: true);
         ApplyEngineView();
+        UpdateTransmitStatus();
 
-        // 외부 전송 고지(PRD 08): Soniox를 쓰는 엔진을 고르면 안내하고, 다른 엔진으로 바꾸면 그 안내만 지운다(다른 안내와 합쳐 있어도).
-        if (EngineTransmission.SendsExternally(option.Id)) ShowNotice(EngineTransmission.SonioxDisclosure);
-        else if (_lastNotice is { } current && current.Contains(EngineTransmission.SonioxDisclosure))
-            ShowNotice(current.Replace(EngineTransmission.SonioxDisclosure, string.Empty).Trim(' ', '/'));
+        // 외부 전송 고지(PRD 08): 외부로 음성을 전송하는 엔진을 고르면 안내하고, 다른 엔진으로 바꾸면 그 안내만 지운다(다른 안내와 합쳐 있어도).
+        if (ResolveExternalDisclosure(option.Id, _settings.RemoteServerUrl) is { } disclosure) ShowNotice(disclosure);
+        else if (RemoveExternalDisclosure(_lastNotice) is { } trimmed) ShowNotice(trimmed);
     }
 
     // ---- 언어(원문 힌트 · 번역 언어): 헤더 콤보에서 언제든 바꾼다 ----
@@ -374,7 +379,7 @@ public partial class MainWindow : Window
     private static bool UsesEngine(OutputMode mode) => mode != OutputMode.SpeakerOnly;
 
     private PreflightResult RunPreflight() =>
-        EnginePreflight.Evaluate(_settings.EngineId, HasSonioxKey, _settings.WhisperModelPath, File.Exists, _settings.RemoteServerUrl);
+        EnginePreflight.Evaluate(_settings.EngineId, HasSonioxKey, _settings.WhisperModelPath, File.Exists, _settings.RemoteServerUrl, HasRemoteServerToken);
 
     /// <summary>엔진이 compare이면 좌우 비교 화면, 아니면 기본 화면(FR-012). 열람 모드에서는 항상 기본 화면을 유지한다.</summary>
     private void ApplyEngineView()
@@ -552,16 +557,50 @@ public partial class MainWindow : Window
         return !string.IsNullOrEmpty(documents) && Directory.Exists(documents) ? documents : null;
     }
 
-    private bool HasSonioxKey()
+    private bool HasSonioxKey() => HasSecret(_secrets, SecretKeys.SonioxApiKey);
+
+    private bool HasRemoteServerToken() => HasSecret(_secrets, SecretKeys.RemoteServerToken);
+
+    internal static bool HasSecret(ISecretStore secrets, string key)
     {
         try
         {
-            return _secrets.Exists(SecretKeys.SonioxApiKey);   // 키 값은 읽지 않는다
+            return secrets.Exists(key);   // 키·토큰 값은 읽지 않는다
         }
         catch (Exception)
         {
             return false;
         }
+    }
+
+    internal static string? ResolveExternalDisclosure(string? engineId, string? remoteServerUrl)
+    {
+        if (!EngineTransmission.SendsExternally(engineId, remoteServerUrl)) return null;
+        return engineId == EngineIds.Cohere ? CohereExternalDisclosure : EngineTransmission.SonioxDisclosure;
+    }
+
+    internal static string? RemoveExternalDisclosure(string? notice)
+    {
+        if (string.IsNullOrEmpty(notice)) return null;
+
+        var updated = notice;
+        var changed = false;
+        foreach (var disclosure in new[] { EngineTransmission.SonioxDisclosure, CohereExternalDisclosure })
+        {
+            if (updated.Contains(disclosure, StringComparison.Ordinal))
+            {
+                updated = updated.Replace(disclosure, string.Empty, StringComparison.Ordinal);
+                changed = true;
+            }
+        }
+
+        return changed ? updated.Trim(' ', '/') : null;
+    }
+
+    private void UpdateTransmitStatus()
+    {
+        var s = _session.GetStatus();
+        TransmitText.Text = EngineTransmission.StatusText(s.EngineId, _settings.EngineId, s.Running, _settings.RemoteServerUrl);
     }
 
     // ---- 설정 창(FR-022) ----
@@ -570,6 +609,7 @@ public partial class MainWindow : Window
         var dialog = new SettingsWindow(_devices, _secrets, _settings) { Owner = this };
         if (dialog.ShowDialog() != true) return;
 
+        var previousUrl = _settings.RemoteServerUrl;
         var devicesChanged = dialog.SelectedCaptureDeviceId != _settings.CaptureDeviceId
                              || dialog.SelectedRenderDeviceId != _settings.RenderDeviceId;
         _settings = ApplySettingsSelection(_settings, dialog);
@@ -578,6 +618,17 @@ public partial class MainWindow : Window
         FillLanguageCombos();
         _loading = false;
         SaveSettings(explicitUserChange: true);
+        UpdateTransmitStatus();
+        if (!_session.IsRunning)
+        {
+            var previousDisclosure = ResolveExternalDisclosure(_settings.EngineId, previousUrl);
+            var currentDisclosure = ResolveExternalDisclosure(_settings.EngineId, _settings.RemoteServerUrl);
+            if (!string.Equals(previousDisclosure, currentDisclosure, StringComparison.Ordinal))
+            {
+                if (currentDisclosure is not null) ShowNotice(currentDisclosure);
+                else if (RemoveExternalDisclosure(_lastNotice) is { } trimmed) ShowNotice(trimmed);
+            }
+        }
         if (!_session.IsRunning) return;
 
         // M2: 장치를 바꾸지 않았어도, 실행 중인데 캡처·재생 경로가 빠져 있으면(기본 장치 분리 뒤 같은 "(시스템 기본)"을 다시 확인한 경우 등)
@@ -994,7 +1045,7 @@ public partial class MainWindow : Window
             : $"엔진: {engineState} ({s.EngineName}) · 수신 {s.EngineSentBytes / 1024} KB";
 
         LatencyText.Text = "지연: " + StatusBarText.Latency(s.LastFinalLatency);
-        TransmitText.Text = EngineTransmission.StatusText(s.EngineId, _settings.EngineId, s.Running);   // 선택과 실제 전송을 구분(M7)
+        TransmitText.Text = EngineTransmission.StatusText(s.EngineId, _settings.EngineId, s.Running, _settings.RemoteServerUrl);   // 선택과 실제 전송을 구분(M7)
         DropText.Text = StatusBarText.Drops(s.EngineDroppedChunks, s.PlaybackOverflows, s.EngineQueueLength, AudioSession.EngineQueueCapacity);   // PRD 07 장애 표
 
         // 포화 감지(R15, FR-023): 직전 틱보다 늘었을 때만 알린다.

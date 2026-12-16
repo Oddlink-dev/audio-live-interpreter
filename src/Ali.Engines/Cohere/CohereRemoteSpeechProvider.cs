@@ -1,6 +1,8 @@
 using Ali.Core.Audio;
 using Ali.Core.Captions;
 using Ali.Core.Engines;
+using Ali.Core.Settings;
+using Ali.Engines.Secrets;
 
 namespace Ali.Engines.Cohere;
 
@@ -9,6 +11,9 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
 {
     public const string MsgConnecting = "Cohere 원격 서버에 연결 중입니다.";
     public const string MsgInvalidEndpoint = "Cohere 원격 서버 주소가 올바르지 않습니다 — [설정]에서 주소를 확인하세요.";
+    public const string MsgMissingToken = "Cohere 원격 서버 토큰이 없습니다 — [설정]에서 입력하세요";
+    public const string MsgAuthFailure = "Cohere 원격 서버 토큰 인증에 실패했습니다 — [설정]에서 토큰을 확인하세요.";
+    public const string MsgRateLimited = "Cohere 원격 서버 요청이 제한되었습니다 — 잠시 후 다시 시도하세요.";
     public const string MsgInitialConnectFailed = "Cohere 원격 서버 초기 연결에 실패했습니다 — 서버와 네트워크를 확인하세요.";
     public const string MsgServerError = "Cohere 원격 서버에서 오류가 발생했습니다 — 서버 상태를 확인한 뒤 다시 시작하세요.";
     public const string MsgSendFailed = "Cohere 원격 서버로 오디오 전송 중 연결이 끊어졌습니다 — 통역을 중지 후 다시 시작하세요.";
@@ -19,6 +24,7 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
     private static int _instanceCount;
 
     private readonly CohereRemoteOptions _options;
+    private readonly ISecretStore _secretStore;
     private readonly Func<ICohereRemoteTransport> _transportFactory;
     private readonly TimeProvider _timeProvider;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
@@ -43,12 +49,17 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
 
     public CohereRemoteSpeechProvider(
         CohereRemoteOptions options,
+        ISecretStore secretStore,
         Func<ICohereRemoteTransport>? transportFactory = null,
         TimeProvider? timeProvider = null,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
         TimeSpan? closeTimeout = null)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(secretStore);
+
+        _options = options;
+        _secretStore = secretStore;
         _transportFactory = transportFactory ?? (() => new ClientWebSocketCohereTransport());
         _timeProvider = timeProvider ?? TimeProvider.System;
         _delayAsync = delayAsync ?? ((d, ct) => Task.Delay(d, ct));
@@ -95,14 +106,33 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
             _connectCts = connectCts;
         }
 
-        if (_options.Endpoint is null
-            || !_options.Endpoint.IsAbsoluteUri
-            || _options.Endpoint.Scheme is not ("ws" or "wss")
-            || string.IsNullOrWhiteSpace(_options.Endpoint.Host))
+        if (!SettingsInput.IsAllowedWebSocketUri(_options.Endpoint))
         {
-            ReleaseConnectCts(connectCts);
-            SetStatus(EngineStatus.Faulted, MsgInvalidEndpoint);
-            throw new InvalidOperationException(MsgInvalidEndpoint);
+            CompleteOrFaultStart(connectCts, MsgInvalidEndpoint);
+            return;
+        }
+
+        string? token;
+        try
+        {
+            token = _secretStore.Get(SecretKeys.RemoteServerToken);
+        }
+        catch (Exception)
+        {
+            CompleteOrFaultStart(connectCts, MsgMissingToken);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            CompleteOrFaultStart(connectCts, MsgMissingToken);
+            return;
+        }
+
+        if (!RemoteTokenFormat.IsValid(token))
+        {
+            CompleteOrFaultStart(connectCts, MsgAuthFailure);
+            return;
         }
 
         SafeInvokeStatus(EngineStatus.Connecting, MsgConnecting);
@@ -110,7 +140,7 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
         ICohereRemoteTransport transport;
         try
         {
-            transport = await ConnectAndConfigureAsync(connectCts.Token).ConfigureAwait(false);
+            transport = await ConnectAndConfigureAsync(token, connectCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -124,17 +154,20 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
             SetStatusIfConnecting(EngineStatus.Stopped, null);
             return;
         }
+        catch (UnauthorizedAccessException)
+        {
+            CompleteOrFaultStart(connectCts, MsgAuthFailure);
+            return;
+        }
+        catch (CohereRateLimitException)
+        {
+            CompleteOrFaultStart(connectCts, MsgRateLimited);
+            return;
+        }
         catch (Exception)
         {
-            ReleaseConnectCts(connectCts);
-            if (IsStoppingOrDisposed())
-            {
-                SetStatusIfConnecting(EngineStatus.Stopped, null);
-                return;
-            }
-
-            SetStatus(EngineStatus.Faulted, MsgInitialConnectFailed);
-            throw new InvalidOperationException(MsgInitialConnectFailed);
+            CompleteOrFaultStart(connectCts, MsgInitialConnectFailed);
+            return;
         }
 
         ReleaseConnectCts(connectCts);
@@ -426,7 +459,7 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
         }
     }
 
-    private async Task<ICohereRemoteTransport> ConnectAndConfigureAsync(CancellationToken ct)
+    private async Task<ICohereRemoteTransport> ConnectAndConfigureAsync(string bearerToken, CancellationToken ct)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(_options.ConnectTimeout);
@@ -434,7 +467,7 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
         ICohereRemoteTransport transport = _transportFactory();
         try
         {
-            await transport.ConnectAsync(_options.Endpoint, timeoutCts.Token).ConfigureAwait(false);
+            await transport.ConnectAsync(_options.Endpoint, bearerToken, timeoutCts.Token).ConfigureAwait(false);
             if (IsStoppingOrDisposed())
             {
                 await SafeCloseAndDisposeAsync(transport, _closeTimeout).ConfigureAwait(false);
@@ -479,6 +512,7 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
                 switch (msg.Type)
                 {
                     case "ack":
+                    case "pong":
                         break;
 
                     case "flushed":
@@ -511,9 +545,19 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
         {
             flushedTcs.TrySetCanceled(ct);
         }
+        catch (UnauthorizedAccessException)
+        {
+            if (IsStoppingOrDisposed())
+            {
+                flushedTcs.TrySetResult();
+                return;
+            }
+
+            TriggerRuntimeFault(transport, MsgAuthFailure);
+        }
         catch (Exception)
         {
-            if (IsStopping())
+            if (IsStoppingOrDisposed())
             {
                 flushedTcs.TrySetResult();
                 return;
@@ -699,6 +743,19 @@ public sealed class CohereRemoteSpeechProvider : ISpeechProvider
         }
 
         SafeInvokeCaption(CaptionUpdate.Upsert(interrupted.ToArray()), isInterruptCleanup: true);
+    }
+
+    private void CompleteOrFaultStart(CancellationTokenSource connectCts, string faultMessage)
+    {
+        ReleaseConnectCts(connectCts);
+        if (IsStoppingOrDisposed())
+        {
+            SetStatusIfConnecting(EngineStatus.Stopped, null);
+            return;
+        }
+
+        SetStatus(EngineStatus.Faulted, faultMessage);
+        throw new InvalidOperationException(faultMessage);
     }
 
     private void ReleaseConnectCts(CancellationTokenSource connectCts)

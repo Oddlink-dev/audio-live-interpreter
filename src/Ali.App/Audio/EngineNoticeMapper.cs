@@ -27,7 +27,10 @@ public static class EngineNoticeMapper
     public const string CompareBothFaulted = "비교 모드: 두 엔진 모두 시작하지 못했습니다 — [설정]에서 키와 모델을 확인하세요.";
     public const string ComparePartialFault = "비교 모드: 한쪽 엔진에 오류가 발생했습니다 — 나머지 엔진은 계속 실행됩니다.";
     public const string WhisperFinalDropped = "Whisper 처리가 밀려 일부 발화를 건너뛰었습니다 — 더 작은 모델을 쓰거나 다른 프로그램의 부하를 줄이세요.";
-    public const string CohereInvalidEndpoint = "Cohere 원격 서버 주소가 올바르지 않습니다 — [설정]에서 ws:// 또는 wss:// 주소를 확인하세요.";
+    public const string CohereInvalidEndpoint = "Cohere 원격 서버 주소가 올바르지 않습니다 — [설정]에서 외부 도메인은 wss://, 사설(Tailscale/로컬)은 ws:// 또는 wss:// 주소를 확인하세요.";
+    public const string CohereMissingToken = EnginePreflight.MissingRemoteToken;
+    public const string CohereAuthFailed = "Cohere 원격 서버 토큰 인증에 실패했습니다 — [설정]에서 토큰을 확인하세요.";
+    public const string CohereRateLimited = "Cohere 원격 서버 요청이 제한되었습니다 — 잠시 후 다시 시도하세요.";
     public const string CohereInitialConnectFailed = "Cohere 원격 서버에 연결하지 못했습니다 — 서버 주소와 네트워크를 확인한 뒤 다시 시작하세요.";
     public const string CohereServerError = "Cohere 원격 서버 처리 중 오류가 발생했습니다 — 서버 상태를 확인한 뒤 다시 시작하세요.";
     public const string CohereConnectionLost = "Cohere 원격 서버 연결이 끊어졌습니다 — 서버 상태를 확인한 뒤 통역을 중지 후 다시 시작하세요.";
@@ -54,6 +57,9 @@ public static class EngineNoticeMapper
             WhisperSpeechProvider.MsgInferenceFailed => WhisperInferenceFailed,
             CompareSpeechProvider.MsgBothFaulted => CompareBothFaulted,
             CohereRemoteSpeechProvider.MsgInvalidEndpoint => CohereInvalidEndpoint,
+            CohereRemoteSpeechProvider.MsgMissingToken => CohereMissingToken,
+            CohereRemoteSpeechProvider.MsgAuthFailure => CohereAuthFailed,
+            CohereRemoteSpeechProvider.MsgRateLimited => CohereRateLimited,
             CohereRemoteSpeechProvider.MsgInitialConnectFailed => CohereInitialConnectFailed,
             CohereRemoteSpeechProvider.MsgServerError => CohereServerError,
             CohereRemoteSpeechProvider.MsgSendFailed => CohereConnectionLost,

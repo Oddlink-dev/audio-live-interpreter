@@ -1,6 +1,8 @@
 using Ali.App.Audio;
 using Ali.Core.Engines;
+using Ali.Engines.Cohere;
 using Ali.Engines.Compare;
+using Ali.Engines.Secrets;
 using Ali.Engines.Soniox;
 using Ali.Engines.Whisper;
 
@@ -73,6 +75,112 @@ public class AppLogicTests
         Assert.Equal(expected, text);
         Assert.NotEqual(providerMessage, text);   // 공급자 문구를 그대로 내보내지 않고 앱 고정 문구로 바꾼다
         Assert.NotEqual(AudioNotices.EngineFaulted, text);
+    }
+
+    [Theory]
+    [InlineData(CohereRemoteSpeechProvider.MsgInvalidEndpoint, EngineNoticeMapper.CohereInvalidEndpoint)]
+    [InlineData(CohereRemoteSpeechProvider.MsgMissingToken, EngineNoticeMapper.CohereMissingToken)]
+    [InlineData(CohereRemoteSpeechProvider.MsgAuthFailure, EngineNoticeMapper.CohereAuthFailed)]
+    [InlineData(CohereRemoteSpeechProvider.MsgRateLimited, EngineNoticeMapper.CohereRateLimited)]
+    public void Mapper_CohereFaultMessages_MapToFixedNotices(string providerMessage, string expected)
+    {
+        var text = EngineNoticeMapper.ForStatus(EngineStatus.Faulted, providerMessage);
+
+        Assert.Equal(expected, text);
+        Assert.NotEqual(AudioNotices.EngineFaulted, text);
+    }
+
+    [Fact]
+    public void Mapper_CohereInvalidEndpoint_GuidesPublicWssAndPrivateSchemes()
+    {
+        var text = EngineNoticeMapper.ForStatus(EngineStatus.Faulted, CohereRemoteSpeechProvider.MsgInvalidEndpoint);
+
+        Assert.Equal(EngineNoticeMapper.CohereInvalidEndpoint, text);
+        Assert.Contains("wss://", text);
+        Assert.Contains("ws://", text);
+    }
+
+    [Theory]
+    [InlineData("Authorization: Bearer ali_live_SECRET_TOKEN_123")]
+    [InlineData("401 {\"error\":\"token=ali_live_SECRET_TOKEN_123\"}")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe?token=ali_live_SECRET_TOKEN_123")]
+    [InlineData("System.UnauthorizedAccessException: ali_live_SECRET_TOKEN_123")]
+    public void Mapper_UnknownCohereFaultWithSecret_FallsBackWithoutLeaking(string leaked)
+    {
+        var faulted = EngineNoticeMapper.ForStatus(EngineStatus.Faulted, leaked);
+        var reconnecting = EngineNoticeMapper.ForStatus(EngineStatus.Reconnecting, leaked);
+        var running = EngineNoticeMapper.ForStatus(EngineStatus.Running, leaked);
+
+        Assert.Equal(AudioNotices.EngineFaulted, faulted);
+        Assert.DoesNotContain("ali_live", faulted);
+        Assert.DoesNotContain("SECRET", faulted);
+        Assert.DoesNotContain("Bearer", faulted);
+        Assert.Equal(EngineNoticeMapper.Reconnecting, reconnecting);
+        Assert.DoesNotContain("ali_live", reconnecting);
+        Assert.DoesNotContain("SECRET", reconnecting);
+        Assert.Null(running);
+    }
+
+    [Fact]
+    public void MainWindow_HasSecret_ChecksExistenceOnly_AndReturnsFalseOnException()
+    {
+        var present = new StubSecretStore { ExistsResult = true };
+        var absent = new StubSecretStore { ExistsResult = false };
+        var throwing = new StubSecretStore { ThrowOnExists = true };
+
+        Assert.True(MainWindow.HasSecret(present, SecretKeys.RemoteServerToken));
+        Assert.False(present.GetCalled);
+        Assert.False(MainWindow.HasSecret(absent, SecretKeys.RemoteServerToken));
+        Assert.False(MainWindow.HasSecret(throwing, SecretKeys.RemoteServerToken));
+    }
+
+    [Theory]
+    [InlineData(EngineIds.Soniox, null, EngineTransmission.SonioxDisclosure)]
+    [InlineData(EngineIds.Compare, "wss://ali.oddlink.kr/ws/transcribe", EngineTransmission.SonioxDisclosure)]
+    [InlineData(EngineIds.Cohere, "wss://ali.oddlink.kr/ws/transcribe", MainWindow.CohereExternalDisclosure)]
+    [InlineData(EngineIds.Cohere, "ws://100.92.119.24:8790/ws/transcribe", null)]
+    [InlineData(EngineIds.Cohere, null, null)]
+    [InlineData(EngineIds.Whisper, "wss://ali.oddlink.kr/ws/transcribe", null)]
+    [InlineData(EngineIds.Fake, null, null)]
+    public void MainWindow_ResolveAndRemoveExternalDisclosure_HandlesSonioxAndCohere(
+        string engineId,
+        string? remoteServerUrl,
+        string? expected)
+    {
+        Assert.Equal(expected, MainWindow.ResolveExternalDisclosure(engineId, remoteServerUrl));
+    }
+
+    [Fact]
+    public void MainWindow_RemoveExternalDisclosure_StripsDisclosureButPreservesOtherNotices()
+    {
+        var combined = AudioNotices.SavedDeviceMissing + " / " + MainWindow.CohereExternalDisclosure;
+
+        Assert.Equal(AudioNotices.SavedDeviceMissing, MainWindow.RemoveExternalDisclosure(combined));
+        Assert.Equal(string.Empty, MainWindow.RemoveExternalDisclosure(MainWindow.CohereExternalDisclosure));
+        Assert.Equal(string.Empty, MainWindow.RemoveExternalDisclosure(EngineTransmission.SonioxDisclosure));
+        Assert.Null(MainWindow.RemoveExternalDisclosure(AudioNotices.SavedDeviceMissing));
+    }
+
+    private sealed class StubSecretStore : ISecretStore
+    {
+        public bool ExistsResult { get; init; }
+        public bool ThrowOnExists { get; init; }
+        public bool GetCalled { get; private set; }
+
+        public string? Get(string key)
+        {
+            GetCalled = true;
+            throw new InvalidOperationException("Get should not be called: ali_live_SECRET");
+        }
+
+        public void Set(string key, string value) { }
+        public bool Delete(string key) => false;
+
+        public bool Exists(string key)
+        {
+            if (ThrowOnExists) throw new InvalidOperationException("CredRead failed: ali_live_SECRET");
+            return ExistsResult;
+        }
     }
 
     [Fact]

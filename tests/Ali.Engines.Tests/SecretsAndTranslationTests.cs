@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Text.Json;
+using Ali.Engines.Cohere;
 using Ali.Engines.Secrets;
 using Ali.Engines.Translation;
 
@@ -96,6 +99,128 @@ public sealed class SecretsAndTranslationTests
     {
         Assert.Equal("ALI:SonioxApiKey", SecretKeys.SonioxApiKey);
         Assert.Equal("TLI:SonioxApiKey", SecretKeys.LegacySonioxApiKey);
+    }
+
+    [Fact]
+    public void SecretKeys_RemoteServerToken_MatchesContractAndRoundTripsInStore()
+    {
+        Assert.Equal("ALI:RemoteServerToken", SecretKeys.RemoteServerToken);
+
+        var store = new InMemorySecretStore();
+        const string token = "ali_live_0123456789abcdef_XYZ";
+
+        Assert.False(store.Exists(SecretKeys.RemoteServerToken));
+        Assert.Null(store.Get(SecretKeys.RemoteServerToken));
+
+        store.Set(SecretKeys.RemoteServerToken, token);
+
+        Assert.True(store.Exists(SecretKeys.RemoteServerToken));
+        Assert.Equal(token, store.Get(SecretKeys.RemoteServerToken));
+        Assert.True(store.Delete(SecretKeys.RemoteServerToken));
+        Assert.False(store.Exists(SecretKeys.RemoteServerToken));
+        Assert.Null(store.Get(SecretKeys.RemoteServerToken));
+        Assert.False(store.Delete(SecretKeys.RemoteServerToken));
+    }
+
+    [Theory]
+    [InlineData("ali_live_0123456789abcdef_XYZ.~+/-")]
+    [InlineData("a")]
+    [InlineData("bearer_token_123")]
+    public void RemoteTokenFormat_IsValid_AcceptsAllowedTokens(string token)
+    {
+        Assert.True(RemoteTokenFormat.IsValid(token));
+    }
+
+    [Fact]
+    public void RemoteTokenFormat_IsValid_Enforces512CharLimit()
+    {
+        Assert.True(RemoteTokenFormat.IsValid(new string('a', RemoteTokenFormat.MaxLength)));
+        Assert.False(RemoteTokenFormat.IsValid(new string('a', RemoteTokenFormat.MaxLength + 1)));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("Bearer ali_live_123")]
+    [InlineData("bearer ali_live_123")]
+    [InlineData("BEARER ali_live_123")]
+    [InlineData("Bearer ")]
+    [InlineData(" ali_live_123")]
+    [InlineData("ali_live_123 ")]
+    [InlineData("ali live 123")]
+    [InlineData("ali\tlive")]
+    [InlineData("ali\nlive")]
+    [InlineData("ali\rlive")]
+    [InlineData("ali\r\nlive")]
+    [InlineData("ali\0live")]
+    [InlineData("ali\u001Flive")]
+    [InlineData("ali\u007Flive")]
+    [InlineData("ali\"live")]
+    [InlineData("ali'live")]
+    [InlineData("ali=live")]
+    [InlineData("ali:live")]
+    [InlineData("ali_토큰")]
+    [InlineData("ali_é")]
+    [InlineData("ali\u00A0live")]
+    public void RemoteTokenFormat_IsValid_RejectsInvalidTokens(string? token)
+    {
+        Assert.False(RemoteTokenFormat.IsValid(token));
+    }
+
+    [Fact]
+    public void RemoteTokenFormat_InvalidTokenNotice_IsFixedText()
+    {
+        Assert.Equal(
+            "원격 서버 토큰 형식이 올바르지 않습니다 — 공백·줄바꿈·'Bearer ' 접두사 없이 토큰 값만 입력하세요.",
+            RemoteTokenFormat.InvalidTokenNotice);
+    }
+
+    [Fact]
+    public void CohereRemoteOptions_HasNoTokenMembers_AndToStringDoesNotExposeDetails()
+    {
+        var options = new CohereRemoteOptions
+        {
+            Endpoint = new Uri("wss://ali.oddlink.kr/ws/transcribe"),
+            SourceLanguageHint = "en",
+            TargetLanguage = "ko",
+        };
+
+        string text = options.ToString();
+        Assert.Equal(nameof(CohereRemoteOptions), text);
+        Assert.DoesNotContain("ali.oddlink.kr", text);
+        Assert.DoesNotContain("wss://", text);
+
+        var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        Assert.DoesNotContain(typeof(CohereRemoteOptions).GetProperties(flags),
+            p => p.Name.Contains("Token", StringComparison.OrdinalIgnoreCase)
+                 || p.Name.Contains("Secret", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(typeof(CohereRemoteOptions).GetFields(flags),
+            f => f.Name.Contains("Token", StringComparison.OrdinalIgnoreCase)
+                 || f.Name.Contains("Secret", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void CohereRemoteProtocol_BuildPingJson_AndParsePong_MatchContract()
+    {
+        string pingJson = CohereRemoteProtocol.BuildPingJson();
+        Assert.Equal("{\"type\":\"ping\"}", pingJson);
+
+        using var pingDoc = JsonDocument.Parse(pingJson);
+        Assert.Equal("ping", pingDoc.RootElement.GetProperty("type").GetString());
+
+        var pong = CohereRemoteProtocol.ParseServerMessage("{\"type\":\"pong\"}");
+        Assert.Equal("pong", pong.Type);
+        Assert.Null(pong.SentenceId);
+        Assert.Null(pong.SourceText);
+        Assert.Null(pong.SourceLanguage);
+        Assert.Null(pong.SourceState);
+        Assert.Null(pong.TargetText);
+        Assert.Null(pong.TranslationState);
+        Assert.Null(pong.Message);
+
+        var upperPong = CohereRemoteProtocol.ParseServerMessage("{\"type\":\"PONG\"}");
+        Assert.Equal("pong", upperPong.Type);
     }
 
     [Fact]

@@ -9,6 +9,44 @@ public static class SecretKeys
 {
     public const string SonioxApiKey = "ALI:SonioxApiKey";
     public const string LegacySonioxApiKey = "TLI:SonioxApiKey";
+    public const string RemoteServerToken = "ALI:RemoteServerToken";
+}
+
+/// <summary>원격 Cohere 서버 Bearer 토큰 형식 검증기.</summary>
+public static class RemoteTokenFormat
+{
+    public const int MaxLength = 512;
+    public const string InvalidTokenNotice = "원격 서버 토큰 형식이 올바르지 않습니다 — 공백·줄바꿈·'Bearer ' 접두사 없이 토큰 값만 입력하세요.";
+
+    /// <summary>토큰이 1..512자 ASCII [A-Za-z0-9._~+/-]이고 공백·제어문자·'Bearer ' 접두사가 없는지 검증한다.</summary>
+    public static bool IsValid(string? token)
+    {
+        if (string.IsNullOrEmpty(token) || token.Length > MaxLength)
+        {
+            return false;
+        }
+
+        if (token.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        foreach (char c in token)
+        {
+            if (!IsAllowedTokenChar(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsAllowedTokenChar(char c) =>
+        c is (>= 'A' and <= 'Z')
+            or (>= 'a' and <= 'z')
+            or (>= '0' and <= '9')
+            or '.' or '_' or '~' or '+' or '/' or '-';
 }
 
 /// <summary>

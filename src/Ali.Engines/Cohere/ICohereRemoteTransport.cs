@@ -1,13 +1,31 @@
+using System.Net;
+using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text;
+using Ali.Core.Settings;
+using Ali.Engines.Secrets;
 
 namespace Ali.Engines.Cohere;
+
+/// <summary>원격 서버 레이트 리미트(429) 또는 연결 정원 초과(503) 전용 예외. 내부 예외·헤더를 노출하지 않는다.</summary>
+public sealed class CohereRateLimitException : Exception
+{
+    public CohereRateLimitException()
+        : base(CohereRemoteSpeechProvider.MsgRateLimited)
+    {
+    }
+
+    public CohereRateLimitException(string message)
+        : base(string.IsNullOrWhiteSpace(message) ? CohereRemoteSpeechProvider.MsgRateLimited : message)
+    {
+    }
+}
 
 /// <summary>Cohere 원격 WebSocket 전송 계층 추상화(단위 테스트에서 가짜 전송으로 대체).</summary>
 public interface ICohereRemoteTransport : IAsyncDisposable
 {
     bool IsOpen { get; }
-    Task ConnectAsync(Uri endpoint, CancellationToken ct);
+    Task ConnectAsync(Uri endpoint, string? bearerToken, CancellationToken ct);
     Task SendTextAsync(string json, CancellationToken ct);
     ValueTask SendBinaryAsync(ReadOnlyMemory<byte> payload, CancellationToken ct);
     Task<string?> ReceiveTextAsync(CancellationToken ct);
@@ -18,29 +36,74 @@ public interface ICohereRemoteTransport : IAsyncDisposable
 public sealed class ClientWebSocketCohereTransport : ICohereRemoteTransport
 {
     private const int MaxMessageBytes = 1024 * 1024;
+    private const int RuntimeTokenRevokedCloseCode = 4001;
 
     private readonly ClientWebSocket _ws = new();
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
+    private HttpMessageInvoker? _invoker;
     private int _disposed;
 
     public bool IsOpen => Volatile.Read(ref _disposed) == 0 && _ws.State == WebSocketState.Open;
 
-    public async Task ConnectAsync(Uri endpoint, CancellationToken ct)
+    public override string ToString() => nameof(ClientWebSocketCohereTransport);
+
+    public async Task ConnectAsync(Uri endpoint, string? bearerToken, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(endpoint);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        if (!endpoint.IsAbsoluteUri
-            || endpoint.Scheme is not ("ws" or "wss")
-            || string.IsNullOrWhiteSpace(endpoint.Host))
+        if (!SettingsInput.IsAllowedWebSocketUri(endpoint))
         {
-            throw new ArgumentException("원격 서버 주소는 ws:// 또는 wss:// 절대 URI여야 합니다.", nameof(endpoint));
+            throw new ArgumentException(CohereRemoteSpeechProvider.MsgInvalidEndpoint, nameof(endpoint));
+        }
+
+        if (string.IsNullOrWhiteSpace(bearerToken))
+        {
+            throw new UnauthorizedAccessException(CohereRemoteSpeechProvider.MsgMissingToken);
+        }
+
+        if (!RemoteTokenFormat.IsValid(bearerToken))
+        {
+            throw new UnauthorizedAccessException(CohereRemoteSpeechProvider.MsgAuthFailure);
+        }
+
+        _ws.Options.CollectHttpResponseDetails = true;
+        _ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
+        _ws.Options.SetRequestHeader("Authorization", $"Bearer {bearerToken}");
+
+        // 사설 ws://는 시스템 프록시 우회(평문 토큰 유출 방지), 공용 wss://는 3xx 리다이렉트 차단.
+        var handler = CreateSocketsHandler(endpoint);
+        var invoker = new HttpMessageInvoker(handler, disposeHandler: true);
+        Interlocked.Exchange(ref _invoker, invoker)?.Dispose();
+
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            DisposeInvoker();
+            ObjectDisposedException.ThrowIf(true, this);
         }
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
-        await _ws.ConnectAsync(endpoint, linkedCts.Token).ConfigureAwait(false);
+        try
+        {
+            await _ws.ConnectAsync(endpoint, invoker, linkedCts.Token).ConfigureAwait(false);
+        }
+        catch (WebSocketException) when (_ws.HttpStatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            DisposeInvoker();
+            throw new UnauthorizedAccessException(CohereRemoteSpeechProvider.MsgAuthFailure);
+        }
+        catch (WebSocketException) when (_ws.HttpStatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+        {
+            DisposeInvoker();
+            throw new CohereRateLimitException(CohereRemoteSpeechProvider.MsgRateLimited);
+        }
+        catch
+        {
+            DisposeInvoker();
+            throw;
+        }
     }
 
     public async Task SendTextAsync(string json, CancellationToken ct)
@@ -104,6 +167,11 @@ public sealed class ClientWebSocketCohereTransport : ICohereRemoteTransport
             var result = await _ws.ReceiveAsync(buffer, linkedCts.Token).ConfigureAwait(false);
             if (result.MessageType == WebSocketMessageType.Close)
             {
+                if ((int?)result.CloseStatus == RuntimeTokenRevokedCloseCode)
+                {
+                    throw new UnauthorizedAccessException(CohereRemoteSpeechProvider.MsgAuthFailure);
+                }
+
                 return null;
             }
 
@@ -175,10 +243,26 @@ public sealed class ClientWebSocketCohereTransport : ICohereRemoteTransport
             }
 
             _ws.Dispose();
+            DisposeInvoker();
             _sendLock.Dispose();
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    internal static SocketsHttpHandler CreateSocketsHandler(Uri endpoint)
+    {
+        bool isPrivateWs = string.Equals(endpoint.Scheme, "ws", StringComparison.OrdinalIgnoreCase);
+        return new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = !isPrivateWs,
+        };
+    }
+
+    private void DisposeInvoker()
+    {
+        Interlocked.Exchange(ref _invoker, null)?.Dispose();
     }
 
     private void ReleaseSendLockSafely()

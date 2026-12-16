@@ -1,15 +1,22 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Ali.Core.Audio;
 using Ali.Core.Captions;
 using Ali.Core.Engines;
+using Ali.Core.Settings;
 using Ali.Engines.Cohere;
+using Ali.Engines.Secrets;
 
 namespace Ali.Engines.Tests;
 
 public sealed class CohereRemoteSpeechProviderTests
 {
+    private const string DefaultTestToken = "ali_live_test_token_12345";
     [Fact]
     public void Options_NormalizeBlankLanguages()
     {
@@ -82,7 +89,7 @@ public sealed class CohereRemoteSpeechProviderTests
             SourceLanguageHint = "",
             TargetLanguage = "ko",
         };
-        await using var provider = new CohereRemoteSpeechProvider(options, () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(options, CreateSecrets(), () => transport);
 
         Assert.Equal("Cohere Nano (원격)", provider.Name);
         Assert.Equal(EngineStatus.Stopped, provider.Status);
@@ -176,8 +183,8 @@ public sealed class CohereRemoteSpeechProviderTests
     {
         var transport1 = new FakeCohereRemoteTransport();
         var transport2 = new FakeCohereRemoteTransport();
-        await using var provider1 = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport1);
-        await using var provider2 = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport2);
+        await using var provider1 = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport1);
+        await using var provider2 = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport2);
 
         var received = new List<CaptionUpdate>();
         var bothReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -217,7 +224,7 @@ public sealed class CohereRemoteSpeechProviderTests
     public async Task CaptionValidationContract_CoercesMismatchedTargetTextSafely()
     {
         var transport = new FakeCohereRemoteTransport();
-        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
         var updates = new List<CaptionUpdate>();
         var gotTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -257,6 +264,7 @@ public sealed class CohereRemoteSpeechProviderTests
         var options = new CohereRemoteOptions { FlushTimeout = TimeSpan.FromSeconds(5) };
         await using var provider = new CohereRemoteSpeechProvider(
             options,
+            CreateSecrets(),
             () => transport,
             delayAsync: (_, _) => Task.CompletedTask);
 
@@ -300,7 +308,7 @@ public sealed class CohereRemoteSpeechProviderTests
         {
             ThrowOnConnect = new WebSocketException(secretDetail),
         };
-        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
 
         var statusEvents = new List<EngineStatusChangedEventArgs>();
         provider.StatusChanged += (_, e) => statusEvents.Add(e);
@@ -323,7 +331,7 @@ public sealed class CohereRemoteSpeechProviderTests
     {
         const string rawServerError = "RAW_SERVER_CUDA_PATH_SECRET";
         var transport = new FakeCohereRemoteTransport();
-        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
 
         var statusMessages = new List<string?>();
         var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -372,7 +380,7 @@ public sealed class CohereRemoteSpeechProviderTests
         {
             ThrowOnSendBinary = new WebSocketException(rawSendDetail),
         };
-        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
 
         var statusMessages = new List<string?>();
         var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -398,8 +406,9 @@ public sealed class CohereRemoteSpeechProviderTests
     public async Task ClientWebSocketTransport_RejectsInvalidEndpointWithoutConnecting()
     {
         await using var transport = new ClientWebSocketCohereTransport();
-        await Assert.ThrowsAsync<ArgumentException>(() =>
-            transport.ConnectAsync(new Uri("http://127.0.0.1:8790/ws/transcribe"), CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+            transport.ConnectAsync(new Uri("http://127.0.0.1:8790/ws/transcribe"), DefaultTestToken, CancellationToken.None));
+        Assert.Contains(CohereRemoteSpeechProvider.MsgInvalidEndpoint, ex.Message);
         Assert.False(transport.IsOpen);
     }
 
@@ -427,6 +436,7 @@ public sealed class CohereRemoteSpeechProviderTests
 
         await using var provider = new CohereRemoteSpeechProvider(
             new CohereRemoteOptions(),
+            CreateSecrets(),
             () => transport,
             closeTimeout: TimeSpan.FromMilliseconds(50));
 
@@ -448,6 +458,7 @@ public sealed class CohereRemoteSpeechProviderTests
 
         await using var provider = new CohereRemoteSpeechProvider(
             new CohereRemoteOptions(),
+            CreateSecrets(),
             () =>
             {
                 Interlocked.Increment(ref transportCreated);
@@ -486,7 +497,7 @@ public sealed class CohereRemoteSpeechProviderTests
             },
         };
 
-        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
         var statuses = new List<EngineStatus>();
         provider.StatusChanged += (_, e) =>
         {
@@ -530,7 +541,7 @@ public sealed class CohereRemoteSpeechProviderTests
             OnDisposed = () => Interlocked.Increment(ref disposeCount),
         };
 
-        var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
         await provider.StartAsync(CancellationToken.None);
 
         var stop1 = provider.StopAsync(CancellationToken.None);
@@ -583,7 +594,7 @@ public sealed class CohereRemoteSpeechProviderTests
             },
         };
 
-        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
         await provider.StartAsync(CancellationToken.None);
 
         var send1 = provider.SendAudioAsync(new AudioChunk(1, TimeSpan.Zero, new byte[10]), CancellationToken.None).AsTask();
@@ -613,6 +624,7 @@ public sealed class CohereRemoteSpeechProviderTests
 
         await using var provider = new CohereRemoteSpeechProvider(
             new CohereRemoteOptions { FlushTimeout = TimeSpan.FromSeconds(30) },
+            CreateSecrets(),
             () => transport,
             delayAsync: (_, _) =>
             {
@@ -632,7 +644,7 @@ public sealed class CohereRemoteSpeechProviderTests
     public async Task UnexpectedFlushedWhileRunning_TransitionsToFaultedAndInterruptsOpenRows()
     {
         var transport = new FakeCohereRemoteTransport();
-        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
 
         var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pendingArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -698,7 +710,7 @@ public sealed class CohereRemoteSpeechProviderTests
             },
         };
 
-        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), () => transport);
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
 
         var updates = new List<CaptionUpdate>();
         var firstCaption = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -739,12 +751,646 @@ public sealed class CohereRemoteSpeechProviderTests
         Assert.Equal(TranslationState.Interrupted, row.TranslationState);
     }
 
+    [Fact]
+    public async Task Constructor_DoesNotQuerySecretStore_UntilStartAsync()
+    {
+        var secrets = CreateSecrets(DefaultTestToken);
+        var transport = new FakeCohereRemoteTransport();
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), secrets, () => transport);
+
+        Assert.Equal(0, secrets.GetCount);
+
+        await provider.StartAsync(CancellationToken.None);
+
+        Assert.Equal(1, secrets.GetCount);
+        Assert.Equal(DefaultTestToken, transport.ConnectedBearerToken);
+        Assert.DoesNotContain(DefaultTestToken, transport.SentTexts[0]);
+        Assert.Equal(nameof(CohereRemoteSpeechProvider), provider.ToString());
+        Assert.DoesNotContain(DefaultTestToken, provider.ToString());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task StartAsync_WhenTokenMissingOrBlank_FaultsWithMsgMissingToken_AndAllowsRestart(string? missingToken)
+    {
+        var secrets = CreateSecrets(missingToken);
+        int transportCreated = 0;
+        var transport = new FakeCohereRemoteTransport();
+
+        await using var provider = new CohereRemoteSpeechProvider(
+            new CohereRemoteOptions(),
+            secrets,
+            () =>
+            {
+                Interlocked.Increment(ref transportCreated);
+                return transport;
+            });
+
+        var statusEvents = new List<EngineStatusChangedEventArgs>();
+        provider.StatusChanged += (_, e) => statusEvents.Add(e);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(CancellationToken.None));
+
+        Assert.Equal(CohereRemoteSpeechProvider.MsgMissingToken, ex.Message);
+        Assert.Equal(EngineStatus.Faulted, provider.Status);
+        Assert.Equal(0, transportCreated);
+        Assert.Contains(statusEvents, e => e.Status == EngineStatus.Faulted && e.Message == CohereRemoteSpeechProvider.MsgMissingToken);
+
+        // _connectCts가 누수·잠김되지 않았으므로 토큰 입력 후 즉시 재시작 가능해야 한다.
+        secrets.Seed(SecretKeys.RemoteServerToken, DefaultTestToken);
+        await provider.StartAsync(CancellationToken.None);
+
+        Assert.Equal(EngineStatus.Running, provider.Status);
+        Assert.Equal(1, transportCreated);
+        Assert.Equal(DefaultTestToken, transport.ConnectedBearerToken);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenSecretStoreThrows_FaultsWithMsgMissingToken_WithoutLeaking_AndAllowsRestart()
+    {
+        var secrets = CreateSecrets(DefaultTestToken);
+        secrets.ThrowOnGet = true;
+        int transportCreated = 0;
+        var transport = new FakeCohereRemoteTransport();
+
+        await using var provider = new CohereRemoteSpeechProvider(
+            new CohereRemoteOptions(),
+            secrets,
+            () =>
+            {
+                Interlocked.Increment(ref transportCreated);
+                return transport;
+            });
+
+        var statusEvents = new List<EngineStatusChangedEventArgs>();
+        provider.StatusChanged += (_, e) => statusEvents.Add(e);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(CancellationToken.None));
+
+        Assert.Equal(CohereRemoteSpeechProvider.MsgMissingToken, ex.Message);
+        Assert.DoesNotContain("RAW_CREDENTIAL_READ_FAILURE_SECRET", ex.Message);
+        Assert.Equal(EngineStatus.Faulted, provider.Status);
+        Assert.Equal(0, transportCreated);
+        Assert.All(statusEvents, e =>
+        {
+            if (e.Message is not null) Assert.DoesNotContain("RAW_CREDENTIAL_READ_FAILURE_SECRET", e.Message);
+        });
+
+        secrets.ThrowOnGet = false;
+        await provider.StartAsync(CancellationToken.None);
+
+        Assert.Equal(EngineStatus.Running, provider.Status);
+        Assert.Equal(1, transportCreated);
+    }
+
+    [Theory]
+    [InlineData("Bearer ali_live_123")]
+    [InlineData("ali_live_123\n")]
+    [InlineData("ali_live_123\r\n")]
+    [InlineData("ali live 123")]
+    public async Task StartAsync_WhenTokenFormatInvalid_FaultsWithMsgAuthFailure_WithoutConnecting(string invalidToken)
+    {
+        var secrets = CreateSecrets(invalidToken);
+        int transportCreated = 0;
+
+        await using var provider = new CohereRemoteSpeechProvider(
+            new CohereRemoteOptions(),
+            secrets,
+            () =>
+            {
+                Interlocked.Increment(ref transportCreated);
+                return new FakeCohereRemoteTransport();
+            });
+
+        var statusEvents = new List<EngineStatusChangedEventArgs>();
+        provider.StatusChanged += (_, e) => statusEvents.Add(e);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(CancellationToken.None));
+
+        Assert.Equal(CohereRemoteSpeechProvider.MsgAuthFailure, ex.Message);
+        Assert.DoesNotContain(invalidToken, ex.Message);
+        Assert.Equal(EngineStatus.Faulted, provider.Status);
+        Assert.Equal(0, transportCreated);
+        Assert.Contains(statusEvents, e => e.Status == EngineStatus.Faulted && e.Message == CohereRemoteSpeechProvider.MsgAuthFailure);
+        Assert.All(statusEvents, e =>
+        {
+            if (e.Message is not null) Assert.DoesNotContain(invalidToken, e.Message);
+        });
+    }
+
+    [Theory]
+    [InlineData("ws://ali.oddlink.kr/ws/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe?token=secret")]
+    [InlineData("ws://192.168.1.10:8790/ws/transcribe")]
+    public async Task StartAsync_BlocksDisallowedEndpointWithoutConnecting(string endpointUrl)
+    {
+        var secrets = CreateSecrets(DefaultTestToken);
+        int transportCreated = 0;
+
+        await using var provider = new CohereRemoteSpeechProvider(
+            new CohereRemoteOptions { Endpoint = new Uri(endpointUrl, UriKind.Absolute) },
+            secrets,
+            () =>
+            {
+                Interlocked.Increment(ref transportCreated);
+                return new FakeCohereRemoteTransport();
+            });
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(CancellationToken.None));
+
+        Assert.Equal(CohereRemoteSpeechProvider.MsgInvalidEndpoint, ex.Message);
+        Assert.Equal(EngineStatus.Faulted, provider.Status);
+        Assert.Equal(0, transportCreated);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenHandshakeUnauthorized_FaultsWithMsgAuthFailure_AndNeverLeaksToken()
+    {
+        const string secretToken = "ali_live_super_secret_token_401";
+        var transport = new FakeCohereRemoteTransport
+        {
+            ThrowOnConnect = new UnauthorizedAccessException($"Header Authorization: Bearer {secretToken}"),
+        };
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(secretToken), () => transport);
+
+        var statusEvents = new List<EngineStatusChangedEventArgs>();
+        provider.StatusChanged += (_, e) => statusEvents.Add(e);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(CancellationToken.None));
+
+        Assert.Equal(CohereRemoteSpeechProvider.MsgAuthFailure, ex.Message);
+        Assert.DoesNotContain(secretToken, ex.Message);
+        Assert.Equal(EngineStatus.Faulted, provider.Status);
+        Assert.Contains(statusEvents, e => e.Status == EngineStatus.Faulted && e.Message == CohereRemoteSpeechProvider.MsgAuthFailure);
+        Assert.All(statusEvents, e =>
+        {
+            if (e.Message is not null) Assert.DoesNotContain(secretToken, e.Message);
+        });
+        Assert.True(transport.Disposed);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenRateLimited_FaultsWithMsgRateLimited_NotMsgAuthFailure()
+    {
+        var transport = new FakeCohereRemoteTransport
+        {
+            ThrowOnConnect = new CohereRateLimitException(CohereRemoteSpeechProvider.MsgRateLimited),
+        };
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
+
+        var statusEvents = new List<EngineStatusChangedEventArgs>();
+        provider.StatusChanged += (_, e) => statusEvents.Add(e);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(CancellationToken.None));
+
+        Assert.Equal(CohereRemoteSpeechProvider.MsgRateLimited, ex.Message);
+        Assert.NotEqual(CohereRemoteSpeechProvider.MsgAuthFailure, ex.Message);
+        Assert.Equal(EngineStatus.Faulted, provider.Status);
+        Assert.Contains(statusEvents, e => e.Status == EngineStatus.Faulted && e.Message == CohereRemoteSpeechProvider.MsgRateLimited);
+        Assert.True(transport.Disposed);
+    }
+
+    [Fact]
+    public async Task ReceiveLoop_WhenRuntimeTokenRevoked4001_FaultsWithMsgAuthFailure()
+    {
+        var transport = new FakeCohereRemoteTransport
+        {
+            OnReceiveOverrideAsync = _ => Task.FromException<string?>(
+                new UnauthorizedAccessException(CohereRemoteSpeechProvider.MsgAuthFailure)),
+        };
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
+
+        var faulted = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.StatusChanged += (_, e) =>
+        {
+            if (e.Status == EngineStatus.Faulted) faulted.TrySetResult(e.Message);
+        };
+
+        await provider.StartAsync(CancellationToken.None);
+        string? message = await faulted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(EngineStatus.Faulted, provider.Status);
+        Assert.Equal(CohereRemoteSpeechProvider.MsgAuthFailure, message);
+    }
+
+    [Fact]
+    public async Task ReceiveLoop_WhenUnauthorizedDuringStop_TransitionsToStoppedWithoutFault()
+    {
+        var receiveEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseReceive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var transport = new FakeCohereRemoteTransport
+        {
+            OnReceiveOverrideAsync = async _ =>
+            {
+                receiveEntered.TrySetResult();
+                await releaseReceive.Task;
+                throw new UnauthorizedAccessException(CohereRemoteSpeechProvider.MsgAuthFailure);
+            },
+        };
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
+
+        var statuses = new List<EngineStatus>();
+        provider.StatusChanged += (_, e) =>
+        {
+            lock (statuses) statuses.Add(e.Status);
+        };
+
+        await provider.StartAsync(CancellationToken.None);
+        await receiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var stopTask = provider.StopAsync(CancellationToken.None);
+        releaseReceive.TrySetResult();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(EngineStatus.Stopped, provider.Status);
+        lock (statuses)
+        {
+            Assert.DoesNotContain(EngineStatus.Faulted, statuses);
+        }
+    }
+
+    [Fact]
+    public async Task ReceiveLoop_IgnoresPongMessage_AndFaultsWithConnectionLostOnNormalClose()
+    {
+        var transport = new FakeCohereRemoteTransport();
+        await using var provider = new CohereRemoteSpeechProvider(new CohereRemoteOptions(), CreateSecrets(), () => transport);
+
+        var faulted = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var captionArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.StatusChanged += (_, e) =>
+        {
+            if (e.Status == EngineStatus.Faulted) faulted.TrySetResult(e.Message);
+        };
+        provider.CaptionUpdated += (_, _) => captionArrived.TrySetResult();
+
+        await provider.StartAsync(CancellationToken.None);
+        transport.EnqueueServerJson("{\"type\":\"pong\"}");
+        transport.EnqueueServerJson(
+            "{\"type\":\"caption\",\"sentence_id\":\"R-0001\",\"source_text\":\"Still alive\",\"source_state\":\"final\",\"target_text\":null,\"translation_state\":\"not_provided\"}");
+        await captionArrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(EngineStatus.Running, provider.Status);
+
+        // 일반 WebSocket Close (ReceiveTextAsync -> null)는 MsgAuthFailure가 아닌 MsgConnectionLost로 처리된다.
+        transport.EnqueueServerClose();
+        string? faultMessage = await faulted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(CohereRemoteSpeechProvider.MsgConnectionLost, faultMessage);
+        Assert.NotEqual(CohereRemoteSpeechProvider.MsgAuthFailure, faultMessage);
+    }
+
+    [Theory]
+    [InlineData("ws://ali.oddlink.kr/ws/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe?token=secret")]
+    [InlineData("ws://192.168.0.10:8790/ws/transcribe")]
+    [InlineData("https://ali.oddlink.kr/ws/transcribe")]
+    public async Task ClientWebSocketTransport_BlocksDisallowedEndpointsWithoutConnecting(string endpointUrl)
+    {
+        await using var transport = new ClientWebSocketCohereTransport();
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+            transport.ConnectAsync(new Uri(endpointUrl, UriKind.Absolute), DefaultTestToken, CancellationToken.None));
+        Assert.Contains(CohereRemoteSpeechProvider.MsgInvalidEndpoint, ex.Message);
+        Assert.False(transport.IsOpen);
+    }
+
+    [Theory]
+    [InlineData(null, CohereRemoteSpeechProvider.MsgMissingToken)]
+    [InlineData("", CohereRemoteSpeechProvider.MsgMissingToken)]
+    [InlineData("   ", CohereRemoteSpeechProvider.MsgMissingToken)]
+    [InlineData("Bearer ali_live_123", CohereRemoteSpeechProvider.MsgAuthFailure)]
+    [InlineData("ali_live_123\n", CohereRemoteSpeechProvider.MsgAuthFailure)]
+    public async Task ClientWebSocketTransport_RejectsMissingOrMalformedTokenWithoutConnecting(string? token, string expectedMessage)
+    {
+        await using var transport = new ClientWebSocketCohereTransport();
+        var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            transport.ConnectAsync(new Uri("wss://ali.oddlink.kr/ws/transcribe"), token, CancellationToken.None));
+
+        Assert.Equal(expectedMessage, ex.Message);
+        if (!string.IsNullOrEmpty(token))
+        {
+            Assert.DoesNotContain(token, ex.Message);
+        }
+        Assert.False(transport.IsOpen);
+    }
+
+    [Fact]
+    public void ClientWebSocketTransport_ToString_DoesNotExposeToken()
+    {
+        var transport = new ClientWebSocketCohereTransport();
+        Assert.Equal(nameof(ClientWebSocketCohereTransport), transport.ToString());
+    }
+
+    [Fact]
+    public void ClientWebSocketTransport_SocketsHandler_DisablesRedirectsAndPrivateWsProxy()
+    {
+        using var privateHandler = ClientWebSocketCohereTransport.CreateSocketsHandler(
+            new Uri("ws://100.92.119.24:8790/ws/transcribe"));
+        Assert.False(privateHandler.AllowAutoRedirect);
+        Assert.False(privateHandler.UseProxy);
+
+        using var publicWssHandler = ClientWebSocketCohereTransport.CreateSocketsHandler(
+            new Uri("wss://ali.oddlink.kr/ws/transcribe"));
+        Assert.False(publicWssHandler.AllowAutoRedirect);
+        Assert.True(publicWssHandler.UseProxy);
+    }
+
+    [Theory]
+    [InlineData(401, "Unauthorized")]
+    [InlineData(403, "Forbidden")]
+    public async Task ClientWebSocketTransport_Maps401And403Handshake_ToUnauthorizedWithoutLeaking(int statusCode, string reasonPhrase)
+    {
+        const string secretToken = "ali_live_loopback_secret_401_403";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        Task<string> serverTask = RunSingleHttpStatusServerAsync(
+            listener,
+            statusCode,
+            reasonPhrase,
+            $"X-Debug-Secret: {secretToken}\r\n",
+            cts.Token);
+
+        await using var transport = new ClientWebSocketCohereTransport();
+        var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            transport.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/transcribe"), secretToken, cts.Token));
+
+        string rawRequest = await serverTask;
+        Assert.Contains($"Authorization: Bearer {secretToken}", rawRequest, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(CohereRemoteSpeechProvider.MsgAuthFailure, ex.Message);
+        Assert.DoesNotContain(secretToken, ex.Message);
+        Assert.DoesNotContain(secretToken, transport.ToString());
+        Assert.Null(ex.InnerException);
+    }
+
+    [Theory]
+    [InlineData(429, "Too Many Requests")]
+    [InlineData(503, "Service Unavailable")]
+    public async Task ClientWebSocketTransport_Maps429And503Handshake_ToRateLimitException(int statusCode, string reasonPhrase)
+    {
+        const string secretToken = "ali_live_loopback_secret_429_503";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        Task<string> serverTask = RunSingleHttpStatusServerAsync(
+            listener,
+            statusCode,
+            reasonPhrase,
+            "Retry-After: 300\r\n",
+            cts.Token);
+
+        await using var transport = new ClientWebSocketCohereTransport();
+        var ex = await Assert.ThrowsAsync<CohereRateLimitException>(() =>
+            transport.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/transcribe"), secretToken, cts.Token));
+
+        await serverTask;
+        Assert.Equal(CohereRemoteSpeechProvider.MsgRateLimited, ex.Message);
+        Assert.DoesNotContain("Retry-After", ex.Message);
+        Assert.DoesNotContain(secretToken, ex.Message);
+        Assert.Null(ex.InnerException);
+    }
+
+    [Fact]
+    public async Task ClientWebSocketTransport_BlocksHttpRedirect_DoesNotFollowToTarget()
+    {
+        const string secretToken = "ali_live_redirect_secret_999";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var redirectListener = new TcpListener(IPAddress.Loopback, 0);
+        using var targetListener = new TcpListener(IPAddress.Loopback, 0);
+        redirectListener.Start();
+        targetListener.Start();
+
+        int redirectPort = ((IPEndPoint)redirectListener.LocalEndpoint).Port;
+        int targetPort = ((IPEndPoint)targetListener.LocalEndpoint).Port;
+
+        bool targetHit = false;
+        Task acceptTargetTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var _ = await targetListener.AcceptTcpClientAsync(cts.Token);
+                targetHit = true;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (SocketException)
+            {
+            }
+        });
+
+        Task<string> serverTask = RunSingleHttpStatusServerAsync(
+            redirectListener,
+            302,
+            "Found",
+            $"Location: ws://127.0.0.1:{targetPort}/ws/transcribe\r\n",
+            cts.Token);
+
+        await using var transport = new ClientWebSocketCohereTransport();
+        await Assert.ThrowsAsync<WebSocketException>(() =>
+            transport.ConnectAsync(new Uri($"ws://127.0.0.1:{redirectPort}/ws/transcribe"), secretToken, cts.Token));
+
+        await serverTask;
+        targetListener.Stop();
+        await acceptTargetTask;
+        Assert.False(targetHit);
+    }
+
+    [Fact]
+    public async Task ClientWebSocketTransport_RuntimeClose4001_ThrowsUnauthorizedAccessException()
+    {
+        const string secretToken = "ali_live_runtime_4001_token";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        var clientFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task serverTask = RunWebSocketCloseServerAsync(listener, 4001, "token_revoked", clientFinished.Task, cts.Token);
+
+        await using var transport = new ClientWebSocketCohereTransport();
+        await transport.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/transcribe"), secretToken, cts.Token);
+
+        var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => transport.ReceiveTextAsync(cts.Token));
+        clientFinished.TrySetResult();
+        await serverTask;
+
+        Assert.Equal(CohereRemoteSpeechProvider.MsgAuthFailure, ex.Message);
+        Assert.DoesNotContain(secretToken, ex.Message);
+    }
+
+    [Theory]
+    [InlineData(1008, "rate_or_buffer_limit")]
+    [InlineData(1000, "idle_timeout")]
+    public async Task ClientWebSocketTransport_NormalOr1008Close_ReturnsNullWithoutThrowingAuthFailure(int closeCode, string reason)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        var clientFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task serverTask = RunWebSocketCloseServerAsync(listener, closeCode, reason, clientFinished.Task, cts.Token);
+
+        await using var transport = new ClientWebSocketCohereTransport();
+        await transport.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/transcribe"), DefaultTestToken, cts.Token);
+
+        string? received = await transport.ReceiveTextAsync(cts.Token);
+        clientFinished.TrySetResult();
+        await serverTask;
+
+        Assert.Null(received);
+    }
+
+    [Theory]
+    [InlineData("ws://ali.oddlink.kr/ws/transcribe")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe?token=leaked")]
+    public async Task EngineRegistration_BlocksTamperedDisallowedSettingsUrl(string tamperedUrl)
+    {
+        var catalog = EngineCatalog.CreateDefault();
+        var secrets = CreateSecrets(DefaultTestToken);
+        EngineRegistration.RegisterAll(
+            catalog,
+            () => new AppSettings { RemoteServerUrl = tamperedUrl },
+            secrets);
+
+        await using var provider = Assert.IsType<CohereRemoteSpeechProvider>(catalog.Create(EngineIds.Cohere));
+        Assert.Equal(0, secrets.GetCount);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(CancellationToken.None));
+        Assert.Equal(CohereRemoteSpeechProvider.MsgInvalidEndpoint, ex.Message);
+        Assert.Equal(EngineStatus.Faulted, provider.Status);
+        Assert.Equal(0, secrets.GetCount);
+    }
+
+    private static async Task<string> RunSingleHttpStatusServerAsync(
+        TcpListener listener,
+        int statusCode,
+        string reasonPhrase,
+        string extraHeaders,
+        CancellationToken ct)
+    {
+        using TcpClient client = await listener.AcceptTcpClientAsync(ct);
+        await using NetworkStream stream = client.GetStream();
+        string request = await ReadHttpHeadersAsync(stream, ct);
+        string response =
+            $"HTTP/1.1 {statusCode} {reasonPhrase}\r\n{extraHeaders}Connection: close\r\nContent-Length: 0\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(response), ct);
+        await stream.FlushAsync(ct);
+        return request;
+    }
+
+    private static async Task RunWebSocketCloseServerAsync(
+        TcpListener listener,
+        int closeCode,
+        string closeReason,
+        Task clientFinished,
+        CancellationToken ct)
+    {
+        using TcpClient client = await listener.AcceptTcpClientAsync(ct);
+        await using NetworkStream stream = client.GetStream();
+        string headers = await ReadHttpHeadersAsync(stream, ct);
+        string key = ExtractWebSocketKey(headers);
+        string accept = Convert.ToBase64String(
+            SHA1.HashData(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+
+        string upgradeResponse =
+            $"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(upgradeResponse), ct);
+        await stream.FlushAsync(ct);
+
+        using var serverWs = WebSocket.CreateFromStream(
+            stream,
+            isServer: true,
+            subProtocol: null,
+            keepAliveInterval: Timeout.InfiniteTimeSpan);
+        await serverWs.CloseOutputAsync((WebSocketCloseStatus)closeCode, closeReason, ct);
+        await clientFinished.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+
+    private static async Task<string> ReadHttpHeadersAsync(NetworkStream stream, CancellationToken ct)
+    {
+        var buffer = new byte[4096];
+        using var ms = new MemoryStream();
+        while (ms.Length < 16384)
+        {
+            int read = await stream.ReadAsync(buffer, ct);
+            if (read == 0)
+            {
+                break;
+            }
+
+            ms.Write(buffer, 0, read);
+            string text = Encoding.ASCII.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+            if (text.Contains("\r\n\r\n", StringComparison.Ordinal))
+            {
+                return text;
+            }
+        }
+
+        return Encoding.ASCII.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+    }
+
+    private static string ExtractWebSocketKey(string requestHeaders)
+    {
+        foreach (string line in requestHeaders.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            const string prefix = "Sec-WebSocket-Key:";
+            if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return line[prefix.Length..].Trim();
+            }
+        }
+
+        throw new InvalidOperationException("Missing Sec-WebSocket-Key");
+    }
+
+    private static InMemorySecretStore CreateSecrets(string? token = DefaultTestToken)
+    {
+        var store = new InMemorySecretStore();
+        if (token is not null)
+        {
+            store.Seed(SecretKeys.RemoteServerToken, token);
+        }
+
+        return store;
+    }
+
+    private sealed class InMemorySecretStore : ISecretStore
+    {
+        private readonly Dictionary<string, string> _items = new(StringComparer.Ordinal);
+        public bool ThrowOnGet { get; set; }
+        public int GetCount { get; private set; }
+
+        public void Seed(string key, string value) => _items[key] = value;
+
+        public string? Get(string key)
+        {
+            GetCount++;
+            if (ThrowOnGet)
+            {
+                throw new InvalidOperationException("RAW_CREDENTIAL_READ_FAILURE_SECRET");
+            }
+
+            return _items.GetValueOrDefault(key);
+        }
+
+        public void Set(string key, string value) => _items[key] = value;
+        public bool Delete(string key) => _items.Remove(key);
+        public bool Exists(string key) => _items.ContainsKey(key);
+    }
+
     private sealed class FakeCohereRemoteTransport : ICohereRemoteTransport
     {
         private readonly Channel<string?> _incoming = Channel.CreateUnbounded<string?>();
 
         public bool IsOpen { get; private set; }
         public Uri? ConnectedEndpoint { get; private set; }
+        public string? ConnectedBearerToken { get; private set; }
         public List<string> SentTexts { get; } = [];
         public List<byte[]> SentBinaries { get; } = [];
         public bool Disposed { get; private set; }
@@ -760,7 +1406,7 @@ public sealed class CohereRemoteSpeechProviderTests
         public Action<FakeCohereRemoteTransport, string>? OnTextSentJson { get; init; }
         public Action? OnDisposed { get; init; }
 
-        public async Task ConnectAsync(Uri endpoint, CancellationToken ct)
+        public async Task ConnectAsync(Uri endpoint, string? bearerToken, CancellationToken ct)
         {
             if (OnConnectAsync is not null)
             {
@@ -777,6 +1423,7 @@ public sealed class CohereRemoteSpeechProviderTests
             }
 
             ConnectedEndpoint = endpoint;
+            ConnectedBearerToken = bearerToken;
             IsOpen = true;
         }
 
@@ -849,5 +1496,6 @@ public sealed class CohereRemoteSpeechProviderTests
         }
 
         public void EnqueueServerJson(string json) => _incoming.Writer.TryWrite(json);
+        public void EnqueueServerClose() => _incoming.Writer.TryComplete();
     }
 }

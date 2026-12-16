@@ -26,6 +26,8 @@ public sealed record CohereRemoteOptions
 
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan FlushTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    public override string ToString() => nameof(CohereRemoteOptions);
 }
 
 /// <summary>Cohere 원격 서버가 내려주는 JSON 메시지.</summary>
@@ -61,6 +63,8 @@ public static class CohereRemoteProtocol
     }
 
     public static string BuildFlushJson() => "{\"type\":\"flush\"}";
+
+    public static string BuildPingJson() => "{\"type\":\"ping\"}";
 
     public static CohereServerMessage ParseServerMessage(string json)
     {

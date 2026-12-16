@@ -299,8 +299,12 @@ public class EngineTests
     [InlineData("   ", true)]
     [InlineData("ws://100.92.119.24:8790/ws/transcribe", true)]
     [InlineData("wss://nano.internal:8443/ws/transcribe", true)]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe", true)]
     [InlineData("http://100.92.119.24:8790/ws/transcribe", false)]
     [InlineData("https://nano.internal/ws/transcribe", false)]
+    [InlineData("ws://ali.oddlink.kr/ws/transcribe", false)]
+    [InlineData("ws://192.168.0.10:8790/ws/transcribe", false)]
+    [InlineData("wss://@ali.oddlink.kr/ws/transcribe", false)]
     [InlineData("ws://", false)]
     [InlineData("ws:///ws/transcribe", false)]
     [InlineData("not-a-url", false)]
@@ -311,7 +315,8 @@ public class EngineTests
             () => throw new InvalidOperationException("Soniox 키 확인이 호출되면 안 됨"),
             null,
             _ => throw new InvalidOperationException("Whisper 파일 확인이 호출되면 안 됨"),
-            url);
+            url,
+            () => true);
 
         Assert.Equal(expectedCanStart, result.CanStart);
         if (expectedCanStart)
@@ -325,6 +330,57 @@ public class EngineTests
     }
 
     [Fact]
+    public void Preflight_Cohere_RequiresRemoteToken_FailClosed()
+    {
+        var omitted = EnginePreflight.Evaluate(
+            EngineIds.Cohere,
+            () => throw new InvalidOperationException("Soniox 키 확인이 호출되면 안 됨"),
+            null,
+            _ => throw new InvalidOperationException("Whisper 파일 확인이 호출되면 안 됨"),
+            "wss://ali.oddlink.kr/ws/transcribe");
+        var missing = EnginePreflight.Evaluate(
+            EngineIds.Cohere,
+            () => throw new InvalidOperationException("Soniox 키 확인이 호출되면 안 됨"),
+            null,
+            _ => throw new InvalidOperationException("Whisper 파일 확인이 호출되면 안 됨"),
+            "wss://ali.oddlink.kr/ws/transcribe",
+            () => false);
+        var bothInvalid = EnginePreflight.Evaluate(
+            EngineIds.Cohere,
+            () => throw new InvalidOperationException("Soniox 키 확인이 호출되면 안 됨"),
+            null,
+            _ => throw new InvalidOperationException("Whisper 파일 확인이 호출되면 안 됨"),
+            "ws://ali.oddlink.kr/ws/transcribe",
+            () => false);
+
+        Assert.False(omitted.CanStart);
+        Assert.Equal([EnginePreflight.MissingRemoteToken], omitted.Notices);
+        Assert.False(missing.CanStart);
+        Assert.Equal([EnginePreflight.MissingRemoteToken], missing.Notices);
+        Assert.False(bothInvalid.CanStart);
+        Assert.Equal([EnginePreflight.InvalidRemoteServerUrl, EnginePreflight.MissingRemoteToken], bothInvalid.Notices);
+    }
+
+    [Theory]
+    [InlineData(EngineIds.Fake)]
+    [InlineData(EngineIds.Soniox)]
+    [InlineData(EngineIds.Whisper)]
+    [InlineData(EngineIds.Compare)]
+    public void Preflight_NonCohere_DoesNotInvokeHasRemoteToken(string engineId)
+    {
+        var result = EnginePreflight.Evaluate(
+            engineId,
+            () => true,
+            @"C:\models\ggml.bin",
+            _ => true,
+            "wss://ali.oddlink.kr/ws/transcribe",
+            () => throw new InvalidOperationException("Cohere 토큰 확인이 호출되면 안 됨"));
+
+        Assert.True(result.CanStart);
+        Assert.Empty(result.Notices);
+    }
+
+    [Fact]
     public void Transmission_Cohere_IsPrivateRemoteServer_AndDoesNotSendExternally()
     {
         Assert.Equal("cohere", EngineIds.Cohere);
@@ -333,6 +389,25 @@ public class EngineTests
         Assert.Equal("전송: 대기 (원격 서버)", EngineTransmission.StatusText(null, EngineIds.Cohere, running: false));
         Assert.Equal("전송: 원격 서버 (사설)", EngineTransmission.StatusText(EngineIds.Cohere, EngineIds.Cohere, running: true));
         Assert.Equal("외부 전송: 없음", EngineTransmission.StatusText(null, EngineIds.Cohere, running: true));
+    }
+
+    [Theory]
+    [InlineData(null, false, "전송: 원격 서버 (사설)", "전송: 대기 (원격 서버)")]
+    [InlineData("", false, "전송: 원격 서버 (사설)", "전송: 대기 (원격 서버)")]
+    [InlineData("ws://100.92.119.24:8790/ws/transcribe", false, "전송: 원격 서버 (사설)", "전송: 대기 (원격 서버)")]
+    [InlineData("ws://localhost:8790/ws/transcribe", false, "전송: 원격 서버 (사설)", "전송: 대기 (원격 서버)")]
+    [InlineData("wss://ali.oddlink.kr/ws/transcribe", true, "외부 전송: 원격 서버 (암호화)", "외부 전송: 없음(대기) — 시작하면 원격 서버로 전송(암호화)")]
+    public void Transmission_Cohere_DistinguishesPrivateAndPublicRemoteServer(
+        string? remoteServerUrl,
+        bool expectedExternal,
+        string expectedActive,
+        string expectedStandby)
+    {
+        Assert.Equal(expectedExternal, EngineTransmission.SendsExternally(EngineIds.Cohere, remoteServerUrl));
+        Assert.Equal(expectedActive, EngineTransmission.StatusText(EngineIds.Cohere, remoteServerUrl));
+        Assert.Equal(expectedActive, EngineTransmission.StatusText(EngineIds.Cohere, EngineIds.Cohere, running: true, remoteServerUrl));
+        Assert.Equal(expectedStandby, EngineTransmission.StatusText(null, EngineIds.Cohere, running: false, remoteServerUrl));
+        Assert.Equal("외부 전송: 없음", EngineTransmission.StatusText(null, EngineIds.Cohere, running: true, remoteServerUrl));
     }
 
     private static CaptionUpdate Upsert(string id, string text, CaptionState state = CaptionState.Partial) =>

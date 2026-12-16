@@ -22,13 +22,40 @@ public class IntegrationLogicTests
     // ---- EnginePreflight (FR-023) ----
     [Theory]
     [InlineData("fake")]
-    [InlineData("cohere")]
     public void Preflight_OtherEngines_AlwaysStartable(string engineId)
     {
-        var result = EnginePreflight.Evaluate(engineId, () => throw new InvalidOperationException("호출되면 안 됨"), null, _ => false);
+        var result = EnginePreflight.Evaluate(
+            engineId,
+            () => throw new InvalidOperationException("호출되면 안 됨"),
+            null,
+            _ => false,
+            hasRemoteToken: () => throw new InvalidOperationException("호출되면 안 됨"));
 
         Assert.True(result.CanStart);
         Assert.Empty(result.Notices);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Preflight_Cohere_DependsOnRemoteToken(bool hasToken)
+    {
+        var result = EnginePreflight.Evaluate(
+            EngineIds.Cohere,
+            () => throw new InvalidOperationException("호출되면 안 됨"),
+            null,
+            _ => throw new InvalidOperationException("호출되면 안 됨"),
+            hasRemoteToken: () => hasToken);
+
+        Assert.Equal(hasToken, result.CanStart);
+        if (hasToken)
+        {
+            Assert.Empty(result.Notices);
+        }
+        else
+        {
+            Assert.Equal([EnginePreflight.MissingRemoteToken], result.Notices);
+        }
     }
 
     [Fact]

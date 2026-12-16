@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Security;
 using System.Text.RegularExpressions;
 
@@ -14,7 +17,7 @@ public static partial class SettingsInput
     public const string InvalidLanguageHint = "언어 힌트는 en, ja, ko 같은 언어 코드로 입력하세요(비우면 자동).";
     public const string InvalidModelName = "모델명은 영문·숫자·점·밑줄·하이픈만 쓸 수 있습니다.";
     public const string InvalidMinutesFolder = "회의록 저장 폴더는 올바른 전체 경로로 입력하세요(비우면 기본 폴더).";
-    public const string InvalidRemoteServerUrl = "원격 서버 주소는 ws:// 또는 wss://로 시작하는 올바른 주소로 입력하세요(비우면 기본 주소).";
+    public const string InvalidRemoteServerUrl = "원격 서버 주소가 올바르지 않습니다 — 외부 도메인은 wss://, 사설(Tailscale/로컬)은 ws:// 또는 wss:// 주소를 입력하세요(비우면 기본 주소).";
 
     private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
     private static readonly char[] DirectorySeparators = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
@@ -111,7 +114,9 @@ public static partial class SettingsInput
         return true;
     }
 
-    /// <summary>비어 있으면 기본 원격 서버 URL. ws:// 또는 wss:// 절대 URI(호스트 필수)가 아니면 false.</summary>
+    /// <summary>
+    /// 비어 있으면 기본 원격 서버 URL. 공용 도메인은 wss://, 사설(localhost/루프백/Tailscale 100.64.0.0/10)만 ws:// 또는 wss://를 허용한다.
+    /// </summary>
     public static bool TryNormalizeWebSocketUrl(string? input, out string normalized)
     {
         var candidate = (input ?? string.Empty).Trim();
@@ -121,11 +126,10 @@ public static partial class SettingsInput
             return true;
         }
 
-        if (candidate.Any(char.IsWhiteSpace)
+        if (ContainsDisallowedUriChar(candidate)
+            || HasAuthorityAtSign(candidate)
             || !Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
-            || uri.Scheme is not ("ws" or "wss")
-            || string.IsNullOrWhiteSpace(uri.Host)
-            || uri.HostNameType == UriHostNameType.Unknown)
+            || !IsAllowedWebSocketUri(uri))
         {
             normalized = string.Empty;
             return false;
@@ -133,6 +137,122 @@ public static partial class SettingsInput
 
         normalized = uri.AbsoluteUri;
         return true;
+    }
+
+    /// <summary>허용된 WebSocket URI인지 검증한다(공용 호스트는 wss:// 필수, 사설 호스트만 ws:// 허용).</summary>
+    public static bool IsAllowedWebSocketUri(Uri? uri)
+    {
+        if (!IsCommonValidWebSocketUri(uri))
+        {
+            return false;
+        }
+
+        return uri!.Scheme switch
+        {
+            "wss" => true,
+            "ws" => IsPrivateWebSocketUri(uri),
+            _ => false,
+        };
+    }
+
+    /// <summary>루프백(localhost, 127.0.0.0/8, ::1) 또는 Tailscale CGNAT(100.64.0.0/10) 대상 WebSocket URI인지 판정한다.</summary>
+    public static bool IsPrivateWebSocketUri(Uri? uri)
+    {
+        if (!IsCommonValidWebSocketUri(uri))
+        {
+            return false;
+        }
+
+        var host = uri!.DnsSafeHost;
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!IPAddress.TryParse(host, out var ip) || ip.IsIPv4MappedToIPv6)
+        {
+            return false;
+        }
+
+        if (IPAddress.IsLoopback(ip))
+        {
+            return true;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var bytes = ip.GetAddressBytes();
+            return bytes[0] == 100 && (bytes[1] & 0xC0) == 64;
+        }
+
+        return false;
+    }
+
+    /// <summary>원격 서버 URL 문자열(빈 입력은 기본 사설 주소)이 허용된 사설 WebSocket 주소인지 판정한다.</summary>
+    public static bool IsPrivateWebSocketUrl(string? input) =>
+        TryNormalizeWebSocketUrl(input, out var normalized)
+        && Uri.TryCreate(normalized, UriKind.Absolute, out var uri)
+        && IsPrivateWebSocketUri(uri);
+
+    private static bool IsCommonValidWebSocketUri(Uri? uri)
+    {
+        if (uri is null
+            || !uri.IsAbsoluteUri
+            || uri.Scheme is not ("ws" or "wss")
+            || string.IsNullOrWhiteSpace(uri.Host)
+            || uri.HostNameType == UriHostNameType.Unknown
+            || uri.Port <= 0
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment))
+        {
+            return false;
+        }
+
+        var host = uri.DnsSafeHost;
+        if (string.IsNullOrWhiteSpace(host) || host.EndsWith('.'))
+        {
+            return false;
+        }
+
+        if (ContainsDisallowedUriChar(uri.OriginalString)
+            || ContainsDisallowedUriChar(uri.AbsoluteUri)
+            || ContainsDisallowedUriChar(host))
+        {
+            return false;
+        }
+
+        return !HasAuthorityAtSign(uri.OriginalString) && !HasAuthorityAtSign(uri.AbsoluteUri);
+    }
+
+    private static bool ContainsDisallowedUriChar(string value)
+    {
+        foreach (var c in value)
+        {
+            if (char.IsWhiteSpace(c)
+                || char.IsControl(c)
+                || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format
+                || c is '\\' or '?' or '#' or '%')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasAuthorityAtSign(string rawUri)
+    {
+        var schemeSeparator = rawUri.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSeparator < 0)
+        {
+            return false;
+        }
+
+        var afterScheme = rawUri[(schemeSeparator + 3)..];
+        var authorityEnd = afterScheme.IndexOfAny(['/', '?', '#']);
+        var authority = authorityEnd >= 0 ? afterScheme[..authorityEnd] : afterScheme;
+        return authority.Contains('@');
     }
 
     private static bool IsDeviceNamespacePath(string path) =>
