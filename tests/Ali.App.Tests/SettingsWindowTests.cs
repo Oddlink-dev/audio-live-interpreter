@@ -1,11 +1,15 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using Tli.App.Audio;
-using Tli.Core.Settings;
-using Tli.Engines.Secrets;
+using Ali.App.Audio;
+using Ali.Core.Engines;
+using Ali.Core.Minutes;
+using Ali.Core.Modes;
+using Ali.Core.Settings;
+using Ali.Engines.Secrets;
 
-namespace Tli.App.Tests;
+namespace Ali.App.Tests;
 
 /// <summary>
 /// 설정 창을 표시하지 않고 만들어 키 처리·장치 목록·[확인] 수집을 점검한다.
@@ -357,6 +361,170 @@ public class SettingsWindowTests
             var hint = ((Panel)panel.Parent).Children.OfType<TextBlock>().Single();
 
             Assert.Equal(TextWrapping.Wrap, hint.TextWrapping);
+        });
+    }
+
+    // ---- Phase 3A: 회의록 저장 폴더 ----
+    [Fact]
+    public void MinutesFolder_ShowsSavedPathAndDefaultHint_AndResetClearsToDefault()
+    {
+        RunSta(() =>
+        {
+            var window = Create(settings: new AppSettings { MinutesFolderPath = @"C:\Minutes\ALI" });
+            var folderBox = Find<TextBox>(window, "MinutesFolderBox");
+            var hint = Find<TextBlock>(window, "MinutesFolderHintText");
+
+            Assert.Equal(@"C:\Minutes\ALI", folderBox.Text);
+            Assert.Contains(MinutesPathResolver.DefaultDirectory, hint.Text);
+            Assert.Equal(TextWrapping.Wrap, hint.TextWrapping);
+
+            Click(window, "ResetMinutesFolderButton");
+
+            Assert.Equal(string.Empty, folderBox.Text);
+            Assert.True(window.TryApplyInput());
+            Assert.Null(window.SelectedMinutesFolderPath);
+        });
+    }
+
+    [Theory]
+    [InlineData("  \"C:\\Minutes\\ALI\\\"  ", @"C:\Minutes\ALI")]
+    [InlineData("  C:\\Minutes\\ALI  ", @"C:\Minutes\ALI")]
+    [InlineData(@"C:\", @"C:\")]
+    [InlineData("   ", null)]
+    public void Ok_ValidMinutesFolder_NormalizesAndApplies(string input, string? expected)
+    {
+        RunSta(() =>
+        {
+            var window = Create();
+            Find<TextBox>(window, "MinutesFolderBox").Text = input;
+
+            Assert.True(window.TryApplyInput());
+            Assert.Equal(expected, window.SelectedMinutesFolderPath);
+            Assert.Equal(string.Empty, Find<TextBlock>(window, "ErrorText").Text);
+        });
+    }
+
+    [Theory]
+    [InlineData("C:minutes")]
+    [InlineData(@"\minutes")]
+    [InlineData(@"relative\dir")]
+    [InlineData(@"C:\CON\minutes")]
+    [InlineData(@"C:\con.txt\minutes")]
+    [InlineData(@"C:\lpt1")]
+    [InlineData(@"C:\a*b")]
+    [InlineData(@"C:\minutes.")]
+    [InlineData(@"C:\minutes \sub")]
+    [InlineData("\"C:\\minutes \"")]
+    [InlineData(@"\\.\CON")]
+    public void Ok_InvalidMinutesFolder_ShowsErrorAndBlocksApply(string invalidPath)
+    {
+        RunSta(() =>
+        {
+            var window = Create();
+            Find<TextBox>(window, "MinutesFolderBox").Text = invalidPath;
+
+            Assert.False(window.TryApplyInput());
+            Click(window, "OkButton");
+
+            Assert.Equal(SettingsInput.InvalidMinutesFolder, Find<TextBlock>(window, "ErrorText").Text);
+            Assert.Null(window.SelectedMinutesFolderPath);
+        });
+    }
+
+    [Fact]
+    public void Ok_ExistingFileAsMinutesFolder_ShowsErrorAndBlocksApply()
+    {
+        var tempFile = Path.GetTempFileName();
+        try
+        {
+            RunSta(() =>
+            {
+                var window = Create();
+                Find<TextBox>(window, "MinutesFolderBox").Text = tempFile;
+
+                Assert.False(window.TryApplyInput());
+                Assert.Equal(SettingsInput.InvalidMinutesFolder, Find<TextBlock>(window, "ErrorText").Text);
+                Assert.Null(window.SelectedMinutesFolderPath);
+            });
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void BrowseMinutesFolderButton_ExistsAndEnabled_And_ApplySettingsSelection_UpdatesMinutesFolderPath()
+    {
+        RunSta(() =>
+        {
+            var initial = new AppSettings
+            {
+                EngineId = EngineIds.Soniox,
+                OutputMode = OutputMode.Both,
+                TargetLanguage = "ja",
+                CaptionFontSize = 20,
+                MinutesFolderPath = @"C:\Old\Minutes",
+            };
+            var window = Create(settings: initial);
+
+            var browseButton = Find<Button>(window, "BrowseMinutesFolderButton");
+            Assert.NotNull(browseButton);
+            Assert.True(browseButton.IsEnabled);
+
+            Find<TextBox>(window, "MinutesFolderBox").Text = "  \"D:\\Team\\Minutes\\\"  ";
+            Find<Slider>(window, "FontSizeSlider").Value = 28;
+
+            Assert.True(window.TryApplyInput());
+            Assert.Equal(@"D:\Team\Minutes", window.SelectedMinutesFolderPath);
+
+            var applied = MainWindow.ApplySettingsSelection(initial, window);
+            Assert.Equal(@"D:\Team\Minutes", applied.MinutesFolderPath);
+            Assert.Equal(28, applied.CaptionFontSize);
+            Assert.Equal(EngineIds.Soniox, applied.EngineId);
+            Assert.Equal(OutputMode.Both, applied.OutputMode);
+            Assert.Equal("ja", applied.TargetLanguage);
+
+            Click(window, "ResetMinutesFolderButton");
+            Assert.True(window.TryApplyInput());
+            var reset = MainWindow.ApplySettingsSelection(applied, window);
+            Assert.Null(reset.MinutesFolderPath);
+        });
+    }
+
+    [Fact]
+    public void RemoteServerUrlBox_ShowsSavedUrl_NormalizesBlank_BlocksInvalid_AndAppliesSelection()
+    {
+        RunSta(() =>
+        {
+            var initial = new AppSettings
+            {
+                EngineId = EngineIds.Cohere,
+                RemoteServerUrl = "wss://cohere.internal:9443/ws/transcribe",
+            };
+            var window = Create(settings: initial);
+            var urlBox = Find<TextBox>(window, "RemoteServerUrlBox");
+
+            Assert.Equal("wss://cohere.internal:9443/ws/transcribe", urlBox.Text);
+
+            // 잘못된 URL이면 오류 문구를 표시하고 적용을 차단한다.
+            urlBox.Text = "http://100.92.119.24:8790/ws/transcribe";
+            Assert.False(window.TryApplyInput());
+            Assert.Equal(SettingsInput.InvalidRemoteServerUrl, Find<TextBlock>(window, "ErrorText").Text);
+            Assert.Equal(SettingsInput.DefaultRemoteServerUrl, window.SelectedRemoteServerUrl);
+
+            // 공백은 기본 URL로 정규화한다.
+            urlBox.Text = "   ";
+            Assert.True(window.TryApplyInput());
+            Assert.Equal(SettingsInput.DefaultRemoteServerUrl, window.SelectedRemoteServerUrl);
+            Assert.Equal(string.Empty, Find<TextBlock>(window, "ErrorText").Text);
+
+            // 유효한 사용자 지정 URL은 ApplySettingsSelection에 반영된다.
+            urlBox.Text = "  wss://custom.tailnet:8791/ws/transcribe  ";
+            Assert.True(window.TryApplyInput());
+            var applied = MainWindow.ApplySettingsSelection(initial, window);
+            Assert.Equal("wss://custom.tailnet:8791/ws/transcribe", applied.RemoteServerUrl);
+            Assert.Equal(EngineIds.Cohere, applied.EngineId);
         });
     }
 }

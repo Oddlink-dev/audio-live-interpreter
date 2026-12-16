@@ -1,6 +1,6 @@
 using System.Threading.Channels;
 
-namespace Tli.Core.Audio;
+namespace Ali.Core.Audio;
 
 /// <summary>비차단 bounded 큐. 가득 차면 가장 오래된 청크를 버리고 누락 수를 센다.</summary>
 public sealed class BoundedAudioQueue

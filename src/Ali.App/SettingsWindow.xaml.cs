@@ -1,12 +1,14 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using Microsoft.Win32;
-using Tli.App.Audio;
-using Tli.Core.Engines;
-using Tli.Core.Settings;
-using Tli.Engines.Secrets;
+using Ali.App.Audio;
+using Ali.Core.Engines;
+using Ali.Core.Minutes;
+using Ali.Core.Settings;
+using Ali.Engines.Secrets;
 
-namespace Tli.App;
+namespace Ali.App;
 
 public sealed record DeviceChoice(string? Id, string Name)
 {
@@ -48,7 +50,10 @@ public partial class SettingsWindow : Window
         DisclosureText.Text = EngineTransmission.SonioxDisclosure;
         SonioxModelBox.Text = current.SonioxModel;
         WhisperPathBox.Text = current.WhisperModelPath ?? string.Empty;
+        RemoteServerUrlBox.Text = current.RemoteServerUrl;
         LanguageCombo.Text = current.SourceLanguageHint;
+        MinutesFolderBox.Text = current.MinutesFolderPath ?? string.Empty;
+        MinutesFolderHintText.Text = $"기본 폴더: {MinutesPathResolver.DefaultDirectory}";
 
         FontSizeSlider.Minimum = SettingsInput.MinFontSize;
         FontSizeSlider.Maximum = SettingsInput.MaxFontSize;
@@ -68,7 +73,9 @@ public partial class SettingsWindow : Window
     public string? SelectedWhisperModelPath { get; private set; }
     public string SelectedSourceLanguageHint { get; private set; } = string.Empty;
     public string SelectedSonioxModel { get; private set; } = SettingsInput.DefaultSonioxModel;
+    public string SelectedRemoteServerUrl { get; private set; } = SettingsInput.DefaultRemoteServerUrl;
     public double SelectedCaptionFontSize { get; private set; } = 18;
+    public string? SelectedMinutesFolderPath { get; private set; }
 
     // ---- 장치 ----
     /// <summary>
@@ -211,6 +218,36 @@ public partial class SettingsWindow : Window
         if (dialog.ShowDialog(this) == true) WhisperPathBox.Text = dialog.FileName;
     }
 
+    // ---- 회의록 저장 ----
+    private void OnBrowseMinutesFolderClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "회의록 저장 폴더 선택",
+        };
+        var initialDir = ResolveInitialMinutesDirectory(MinutesFolderBox.Text);
+        if (initialDir is not null) dialog.InitialDirectory = initialDir;
+
+        if (dialog.ShowDialog(this) == true) MinutesFolderBox.Text = dialog.FolderName;
+    }
+
+    private void OnResetMinutesFolderClick(object sender, RoutedEventArgs e) =>
+        MinutesFolderBox.Text = string.Empty;
+
+    private static string? ResolveInitialMinutesDirectory(string? currentInput)
+    {
+        if (SettingsInput.TryNormalizeDirectoryPath(currentInput, out var normalized)
+            && !string.IsNullOrEmpty(normalized)
+            && Directory.Exists(normalized))
+        {
+            return normalized;
+        }
+
+        return Directory.Exists(MinutesPathResolver.DefaultDirectory)
+            ? MinutesPathResolver.DefaultDirectory
+            : null;
+    }
+
     // ---- 확인 ----
     private void OnOkClick(object sender, RoutedEventArgs e)
     {
@@ -235,6 +272,18 @@ public partial class SettingsWindow : Window
             return false;
         }
 
+        if (!SettingsInput.TryNormalizeDirectoryPath(MinutesFolderBox.Text, out var minutesFolder))
+        {
+            ErrorText.Text = SettingsInput.InvalidMinutesFolder;
+            return false;
+        }
+
+        if (!SettingsInput.TryNormalizeWebSocketUrl(RemoteServerUrlBox.Text, out var remoteServerUrl))
+        {
+            ErrorText.Text = SettingsInput.InvalidRemoteServerUrl;
+            return false;
+        }
+
         ErrorText.Text = string.Empty;
         var pendingKey = PendingKey;
         if (pendingKey.Length > 0 && !SaveKey(pendingKey)) return false;
@@ -244,7 +293,9 @@ public partial class SettingsWindow : Window
         SelectedWhisperModelPath = SettingsInput.NormalizePath(WhisperPathBox.Text);
         SelectedSourceLanguageHint = language;
         SelectedSonioxModel = model;
+        SelectedRemoteServerUrl = remoteServerUrl;
         SelectedCaptionFontSize = FontSizeSlider.Value;
+        SelectedMinutesFolderPath = minutesFolder;
         return true;
     }
 }

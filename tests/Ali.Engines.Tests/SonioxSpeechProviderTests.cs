@@ -1,12 +1,12 @@
 using System.Net.WebSockets;
 using System.Threading.Channels;
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
-using Tli.Engines.Secrets;
-using Tli.Engines.Soniox;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
+using Ali.Engines.Secrets;
+using Ali.Engines.Soniox;
 
-namespace Tli.Engines.Tests;
+namespace Ali.Engines.Tests;
 
 public sealed class SonioxSpeechProviderTests
 {

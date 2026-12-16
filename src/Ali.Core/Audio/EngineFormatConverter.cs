@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 
-namespace Tli.Core.Audio;
+namespace Ali.Core.Audio;
 
 /// <summary>실제 캡처 형식을 엔진 입력 형식(16kHz mono PCM16)으로 바꾸는 단일 변환 지점(ADR 0001 #1).</summary>
 public sealed class EngineFormatConverter

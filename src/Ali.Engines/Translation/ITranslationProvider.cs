@@ -1,4 +1,4 @@
-namespace Tli.Engines.Translation;
+namespace Ali.Engines.Translation;
 
 /// <summary>로컬 STT 원문을 대상 언어로 번역하는 엔진 인터페이스.</summary>
 public interface ITranslationProvider

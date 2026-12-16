@@ -1,7 +1,7 @@
 using NAudio.Wave;
-using Tli.Core.Audio;
+using Ali.Core.Audio;
 
-namespace Tli.Core.Engines;
+namespace Ali.Core.Engines;
 
 /// <summary>
 /// 큐 → 형식 변환 → SendAudioAsync 전용 루프. 엔진 지연을 캡처 경로와 격리한다.

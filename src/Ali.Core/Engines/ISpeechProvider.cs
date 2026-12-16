@@ -1,7 +1,7 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
 
-namespace Tli.Core.Engines;
+namespace Ali.Core.Engines;
 
 /// <summary>엔진 상태(R8).</summary>
 public enum EngineStatus { Stopped, Connecting, Running, Reconnecting, Faulted }

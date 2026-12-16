@@ -1,4 +1,4 @@
-namespace Tli.Core.Modes;
+namespace Ali.Core.Modes;
 
 /// <summary>장치 활성 상태 변화. IsActive=false는 분리 또는 비활성.</summary>
 public sealed record DeviceChange(string DeviceId, bool IsActive);

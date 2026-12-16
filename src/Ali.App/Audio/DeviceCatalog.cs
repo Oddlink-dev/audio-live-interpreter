@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
-using Tli.Core.Modes;
+using Ali.Core.Modes;
 
-namespace Tli.App.Audio;
+namespace Ali.App.Audio;
 
 public sealed record AudioDeviceInfo(string Id, string Name);
 

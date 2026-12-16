@@ -2,13 +2,13 @@ using System.Diagnostics;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
-using Tli.Core.Modes;
-using Tli.Engines.Compare;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
+using Ali.Core.Modes;
+using Ali.Engines.Compare;
 
-namespace Tli.App.Audio;
+namespace Ali.App.Audio;
 
 /// <summary>사용자에게 보이는 고정 문구(계획 4.7, R9). 예외 원문·서버 본문·인식 원문은 여기에 넣지 않는다.</summary>
 public static class AudioNotices
@@ -1030,7 +1030,7 @@ public sealed class AudioSession : IAsyncDisposable
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 
     // =====================================================================
-    // 테스트 이음매(InternalsVisibleTo Tli.App.Tests). 하드웨어 없이 엔진 경로만 구동한다. 제품 코드는 호출하지 않는다.
+    // 테스트 이음매(InternalsVisibleTo Ali.App.Tests). 하드웨어 없이 엔진 경로만 구동한다. 제품 코드는 호출하지 않는다.
     // =====================================================================
 
     /// <summary>설정하면 StartCaptureAsync가 실제 장치 대신 이 형식·ID로 캡처가 열린 것처럼 만든다. 실제 StartAsync/StopAsync 경로를 하드웨어 없이 구동하는 데 쓴다.</summary>

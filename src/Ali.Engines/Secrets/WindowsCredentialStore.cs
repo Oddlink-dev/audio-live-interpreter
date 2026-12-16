@@ -3,11 +3,42 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Tli.Engines.Secrets;
+namespace Ali.Engines.Secrets;
 
 public static class SecretKeys
 {
-    public const string SonioxApiKey = "TLI:SonioxApiKey";
+    public const string SonioxApiKey = "ALI:SonioxApiKey";
+    public const string LegacySonioxApiKey = "TLI:SonioxApiKey";
+}
+
+/// <summary>
+/// 구 TLI 자격 증명을 ALI 키로 최대 1회 이관한다.
+/// 마커가 완료 상태면 사용자가 이후 키를 삭제해도 레거시 키를 다시 복사하지 않는다.
+/// </summary>
+public static class SecretMigration
+{
+    public static bool MigrateLegacySonioxKey(ISecretStore store, Func<bool> isAlreadyMigrated, Action markMigrated)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(isAlreadyMigrated);
+        ArgumentNullException.ThrowIfNull(markMigrated);
+
+        if (isAlreadyMigrated()) return false;
+
+        var copied = false;
+        if (!store.Exists(SecretKeys.SonioxApiKey))
+        {
+            var legacy = store.Get(SecretKeys.LegacySonioxApiKey);
+            if (!string.IsNullOrWhiteSpace(legacy))
+            {
+                store.Set(SecretKeys.SonioxApiKey, legacy);
+                copied = true;
+            }
+        }
+
+        markMigrated();
+        return copied;
+    }
 }
 
 /// <summary>API 키 등 민감 정보 저장소 인터페이스. 값 자체를 로그·예외·ToString에 노출하지 않는다.</summary>

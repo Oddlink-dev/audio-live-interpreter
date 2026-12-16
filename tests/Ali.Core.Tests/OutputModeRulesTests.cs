@@ -1,6 +1,6 @@
-using Tli.Core.Modes;
+using Ali.Core.Modes;
 
-namespace Tli.Core.Tests;
+namespace Ali.Core.Tests;
 
 public class OutputModeRulesTests
 {

@@ -6,16 +6,19 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
-using Tli.App.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Display;
-using Tli.Core.Engines;
-using Tli.Core.Modes;
-using Tli.Core.Settings;
-using Tli.Engines;
-using Tli.Engines.Secrets;
+using Microsoft.Win32;
+using Ali.App.Audio;
+using Ali.App.Minutes;
+using Ali.Core.Captions;
+using Ali.Core.Display;
+using Ali.Core.Engines;
+using Ali.Core.Minutes;
+using Ali.Core.Modes;
+using Ali.Core.Settings;
+using Ali.Engines;
+using Ali.Engines.Secrets;
 
-namespace Tli.App;
+namespace Ali.App;
 
 /// <summary>헤더 언어 콤보 항목. Code ""는 자동 감지(원문 전용).</summary>
 public sealed record LanguageChoice(string Code, string Name)
@@ -52,6 +55,7 @@ public partial class MainWindow : Window
     private readonly CompareCaptionRouter _router = new();          // 비교 모드 좌/우 자막(FR-012)
     private readonly AutoFollowTracker _leftTracker = new();
     private readonly AutoFollowTracker _rightTracker = new();
+    private readonly MinutesUiCoordinator _minutes;
     private readonly ISecretStore _secrets = new WindowsCredentialStore();   // API 키는 여기에만 저장한다(AppSettings 금지)
     /// <summary>동의를 받아 Windows 기본 출력을 가상 오디오 장치로 바꾸고 종료 때 되돌린다.</summary>
     private readonly DefaultOutputSwitch _outputSwitch = new(new WindowsDefaultOutput(),
@@ -66,7 +70,9 @@ public partial class MainWindow : Window
     private ScrollViewer? _leftViewer;
     private ScrollViewer? _rightViewer;
     private bool _loading = true;
+    private bool _deferEmptySettingsSave;
     private bool _startPending;
+    private bool _stopPending;
     private bool _closeApproved;
     private bool _shuttingDown;
     private string? _lastNotice;
@@ -86,7 +92,42 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        try { _outputSwitch.RestorePending(); } catch (Exception) { /* 지난 실행이 되돌리지 못하고 끝났을 때의 복구. 실패해도 시작은 한다 */ }
+
+        var aliDir = Path.GetDirectoryName(SettingsStore.DefaultPath)!;
+        var legacyDir = Path.GetDirectoryName(SettingsStore.LegacyDefaultPath)!;
+        var aliRestorePath = Path.Combine(aliDir, "audio-restore.json");
+
+        AppDataMigrationResult migration;
+        try
+        {
+            migration = LegacyTliMigration.MigrateAppData(aliDir, legacyDir);
+        }
+        catch (Exception)
+        {
+            migration = new AppDataMigrationResult(SettingsMigrationFailed: !File.Exists(SettingsStore.DefaultPath), CopiedAudioRestore: false);
+        }
+        _deferEmptySettingsSave = migration.SettingsMigrationFailed;
+
+        try
+        {
+            if (_outputSwitch.RestorePending() && migration.CopiedAudioRestore && !File.Exists(aliRestorePath))
+            {
+                LegacyTliMigration.TryCleanupLegacyAudioRestore(legacyDir);
+            }
+        }
+        catch (Exception) { /* 지난 실행이 되돌리지 못하고 끝났을 때의 복구. 실패해도 시작은 한다 */ }
+
+        try
+        {
+            SecretMigration.MigrateLegacySonioxKey(
+                _secrets,
+                () => LegacyTliMigration.IsSecretMigrationCompleted(aliDir),
+                () => LegacyTliMigration.MarkSecretMigrated(aliDir));
+        }
+        catch (Exception)
+        {
+            // 자격 증명 이관 실패가 앱 시작을 막지 않게 한다(시크릿·예외 원문 미노출).
+        }
 
         _settingsStore = new SettingsStore(SettingsStore.DefaultPath);
         _settings = _settingsStore.Load();
@@ -94,6 +135,7 @@ public partial class MainWindow : Window
         EngineRegistration.RegisterAll(_engines, () => _settings, _secrets);   // 앱 시작 시 1회. 공급자는 시작 시점의 설정을 읽는다.
         _devices = new DeviceCatalog();
         _session = new AudioSession(_devices, _engines);
+        _minutes = new MinutesUiCoordinator(_store, _router);
 
         CaptionList.ItemsSource = _store.Rows;
         BarList.ItemsSource = _store.Rows;
@@ -149,11 +191,26 @@ public partial class MainWindow : Window
     // ---- 세션 시작/중지: _session.StartAsync는 이 핸들러에서만 호출한다 ----
     private async void OnStartStopClick(object sender, RoutedEventArgs e)
     {
+        if (_stopPending) return;
+
         try
         {
             if (_session.IsRunning || _startPending)
             {
-                await _session.StopAsync();   // 진행 중인 엔진 시작도 취소한다(R11)
+                _stopPending = true;
+                UpdateControls();
+                try
+                {
+                    await _session.StopAsync();   // 진행 중인 엔진 시작도 취소한다(R11)
+                    await Dispatcher.Yield(DispatcherPriority.Normal);
+                    _store.FinalizeOpenRows();
+                    _router.FinalizeOpenRows();
+                    TryAutoSaveMinutes();
+                }
+                finally
+                {
+                    _stopPending = false;
+                }
             }
             else
             {
@@ -169,11 +226,33 @@ public partial class MainWindow : Window
                     if (!preflight.CanStart) return;
                 }
 
+                if (_minutes.IsViewingLoadedMinutes)
+                {
+                    _store.Clear();
+                    _router.Clear();
+                    _minutes.ExitLoadedView();
+                    _tracker.Resume();
+                    ApplyEngineView();
+                }
+
+                var startRowCount = _settings.EngineId == EngineIds.Compare
+                    ? Math.Max(_router.Left.Rows.Count, _router.Right.Rows.Count)
+                    : _store.Rows.Count;
+                var sessionId = _minutes.BeginLiveSession(startRowCount);
                 _startPending = true;
                 UpdateControls();
                 try
                 {
                     await _session.StartAsync(_settings.OutputMode, _settings.EngineId, EffectiveCaptureId, EffectiveRenderId);
+                    if (!_session.IsRunning)
+                    {
+                        _minutes.DiscardSession(sessionId);
+                    }
+                }
+                catch (Exception)
+                {
+                    _minutes.DiscardSession(sessionId);
+                    throw;
                 }
                 finally
                 {
@@ -195,7 +274,7 @@ public partial class MainWindow : Window
         if (_loading || ModeCombo.SelectedValue is not OutputMode mode) return;
 
         _settings = _settings with { OutputMode = mode };
-        SaveSettings();
+        SaveSettings(explicitUserChange: true);
         if (!_session.IsRunning) return;
 
         // H2: 실행 중에 엔진을 쓰는 모드로 바꿀 때도 같은 사전 점검 문구를 먼저 보인다. 점검에 실패해도 모드 전환은 적용한다 —
@@ -221,7 +300,7 @@ public partial class MainWindow : Window
         if (_loading || EngineCombo.SelectedItem is not EngineOption option || !option.IsSupported) return;
 
         _settings = _settings with { EngineId = option.Id };
-        SaveSettings();
+        SaveSettings(explicitUserChange: true);
         ApplyEngineView();
 
         // 외부 전송 고지(PRD 08): Soniox를 쓰는 엔진을 고르면 안내하고, 다른 엔진으로 바꾸면 그 안내만 지운다(다른 안내와 합쳐 있어도).
@@ -279,7 +358,7 @@ public partial class MainWindow : Window
     /// <summary>저장하고, 통역 중이면 엔진만 새 언어로 다시 시작한다(캡처·재생은 유지).</summary>
     private async Task ApplyLanguageChangeAsync()
     {
-        SaveSettings();
+        SaveSettings(explicitUserChange: true);
         if (!_session.IsRunning) return;
 
         try
@@ -295,19 +374,182 @@ public partial class MainWindow : Window
     private static bool UsesEngine(OutputMode mode) => mode != OutputMode.SpeakerOnly;
 
     private PreflightResult RunPreflight() =>
-        EnginePreflight.Evaluate(_settings.EngineId, HasSonioxKey, _settings.WhisperModelPath, File.Exists);
+        EnginePreflight.Evaluate(_settings.EngineId, HasSonioxKey, _settings.WhisperModelPath, File.Exists, _settings.RemoteServerUrl);
 
-    /// <summary>엔진이 compare이면 좌우 비교 화면, 아니면 기본 화면(FR-012). 엔진은 실행 중 바꿀 수 없으므로 시작 후에는 바뀌지 않는다.</summary>
+    /// <summary>엔진이 compare이면 좌우 비교 화면, 아니면 기본 화면(FR-012). 열람 모드에서는 항상 기본 화면을 유지한다.</summary>
     private void ApplyEngineView()
     {
-        var compare = _settings.EngineId == EngineIds.Compare;
+        var viewingLoaded = _minutes.IsViewingLoadedMinutes;
+        var compare = !viewingLoaded && _settings.EngineId == EngineIds.Compare;
         NormalView.Visibility = _barMode || compare ? Visibility.Collapsed : Visibility.Visible;
         CompareView.Visibility = !_barMode && compare ? Visibility.Visible : Visibility.Collapsed;
-        BarModeButton.IsEnabled = !compare;   // 자막 바는 원문+번역 목록을 쓴다. 비교 모드는 엔진별 목록이라 대상이 아니다
+        BarModeButton.IsEnabled = !compare && !viewingLoaded;   // 자막 바는 실시간 원문+번역 목록을 쓴다. 비교·열람 모드는 대상이 아니다
         LeftHeaderText.Text = _router.LeftName is { } left ? $"좌: {left} 원문" : "좌: 첫 엔진 원문";
         RightHeaderText.Text = _router.RightName is { } right ? $"우: {right} 원문" : "우: 둘째 엔진 원문";
         if (compare) RefreshMetrics();
         UpdateLatestButton();
+    }
+
+    // ---- 회의록 저장 · 열기 · 엑셀 내보내기 ----
+    private void OnSaveMinutesClick(object sender, RoutedEventArgs e)
+    {
+        if (_stopPending) return;
+
+        if (!_minutes.HasActiveContent(_settings))
+        {
+            ShowNotice(MinutesUiCoordinator.EmptySaveNotice);
+            return;
+        }
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "회의록 저장",
+            Filter = "텍스트 파일 (*.txt)|*.txt|모든 파일 (*.*)|*.*",
+            DefaultExt = ".txt",
+            AddExtension = true,
+            OverwritePrompt = false,
+            FileName = MinutesPathResolver.BuildDefaultPrefix(DateTimeOffset.Now) + ".txt",
+        };
+        if (ResolveInitialMinutesDirectory() is { } initialDir)
+        {
+            dialog.InitialDirectory = initialDir;
+        }
+
+        if (dialog.ShowDialog(this) != true) return;
+
+        var plan = _minutes.ResolveManualSaveTargets(dialog.FileName, _settings);
+        if (!plan.HasContent)
+        {
+            if (!string.IsNullOrEmpty(plan.Notice)) ShowNotice(plan.Notice);
+            return;
+        }
+
+        if (!ShouldOverwriteManualSave(plan, message =>
+                MessageBox.Show(this, message, Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes))
+        {
+            return;
+        }
+
+        var result = _minutes.SaveManual(plan);
+        ShowNotice(result.Notice);
+    }
+
+    internal static bool ShouldOverwriteManualSave(ManualSavePlan plan, Func<string, bool> confirmPrompt)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(confirmPrompt);
+
+        if (plan.ExistingPaths.Count == 0)
+        {
+            return true;
+        }
+
+        var existingNames = plan.ExistingPaths
+            .Select(Path.GetFileName)
+            .Where(name => !string.IsNullOrEmpty(name));
+        var message = "다음 파일이 이미 존재합니다. 덮어쓰시겠습니까?\n\n" + string.Join("\n", existingNames);
+        return confirmPrompt(message);
+    }
+
+    private void OnOpenMinutesClick(object sender, RoutedEventArgs e)
+    {
+        if (IsSessionBusy())
+        {
+            ShowNotice(MinutesUiCoordinator.OpenBlockedWhileRunningNotice);
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "회의록 열기",
+            Filter = "텍스트 파일 (*.txt)|*.txt|모든 파일 (*.*)|*.*",
+        };
+        if (ResolveInitialMinutesDirectory() is { } initialDir)
+        {
+            dialog.InitialDirectory = initialDir;
+        }
+
+        if (dialog.ShowDialog(this) != true) return;
+
+        var open = _minutes.OpenMinutes(dialog.FileName, IsSessionBusy());
+        if (!open.Succeeded || open.LoadResult is null)
+        {
+            ShowNotice(open.Notice);
+            return;
+        }
+
+        _store.ReplaceAll(open.LoadResult.Segments);
+        _tracker.Pause();
+        ApplyEngineView();
+        ShowNotice(open.Notice);
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            _scrollViewer?.ScrollToHome();
+            _tracker.Pause();
+            UpdateLatestButton();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void OnExportExcelClick(object sender, RoutedEventArgs e)
+    {
+        if (_stopPending) return;
+
+        if (!_minutes.HasActiveContent(_settings))
+        {
+            ShowNotice(MinutesUiCoordinator.EmptyExportNotice);
+            return;
+        }
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "엑셀로 내보내기",
+            Filter = "Excel 통합 문서 (*.xlsx)|*.xlsx",
+            DefaultExt = ".xlsx",
+            AddExtension = true,
+            OverwritePrompt = true,
+            FileName = MinutesPathResolver.BuildDefaultPrefix(DateTimeOffset.Now) + ".xlsx",
+        };
+        if (ResolveInitialMinutesDirectory() is { } initialDir)
+        {
+            dialog.InitialDirectory = initialDir;
+        }
+
+        if (dialog.ShowDialog(this) != true) return;
+
+        var result = _minutes.ExportExcel(dialog.FileName, _settings);
+        ShowNotice(result.Notice);
+    }
+
+    private void TryAutoSaveMinutes()
+    {
+        var result = _minutes.EndLiveSessionAutoSave(_settings, isBarMode: _barMode);
+        if (ShouldExitBarMode(result, _barMode))
+        {
+            SetBarMode(false);
+        }
+
+        if (!string.IsNullOrEmpty(result.Notice))
+        {
+            ShowNotice(result.Notice);
+        }
+    }
+
+    internal static bool ShouldExitBarMode(MinutesAutoSaveResult result, bool isBarMode)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        return isBarMode && result.RequiresBarExit;
+    }
+
+    private string? ResolveInitialMinutesDirectory()
+    {
+        var configured = MinutesPathResolver.ResolveDirectory(_settings.MinutesFolderPath);
+        if (Directory.Exists(configured)) return configured;
+
+        var defaultDir = MinutesPathResolver.DefaultDirectory;
+        if (Directory.Exists(defaultDir)) return defaultDir;
+
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        return !string.IsNullOrEmpty(documents) && Directory.Exists(documents) ? documents : null;
     }
 
     private bool HasSonioxKey()
@@ -330,20 +572,12 @@ public partial class MainWindow : Window
 
         var devicesChanged = dialog.SelectedCaptureDeviceId != _settings.CaptureDeviceId
                              || dialog.SelectedRenderDeviceId != _settings.RenderDeviceId;
-        _settings = _settings with
-        {
-            CaptureDeviceId = dialog.SelectedCaptureDeviceId,
-            RenderDeviceId = dialog.SelectedRenderDeviceId,
-            WhisperModelPath = dialog.SelectedWhisperModelPath,
-            SourceLanguageHint = dialog.SelectedSourceLanguageHint,
-            SonioxModel = dialog.SelectedSonioxModel,
-            CaptionFontSize = dialog.SelectedCaptionFontSize,   // 상단 [글자 −/+]와 같은 설정값(L8)
-        };
+        _settings = ApplySettingsSelection(_settings, dialog);
         ApplyFontSize(_settings.CaptionFontSize);
         _loading = true;   // 설정 창에서 바꾼 원문 힌트를 헤더 콤보에 반영만 한다(엔진 재시작 없음 — 다음 시작부터 적용)
         FillLanguageCombos();
         _loading = false;
-        SaveSettings();
+        SaveSettings(explicitUserChange: true);
         if (!_session.IsRunning) return;
 
         // M2: 장치를 바꾸지 않았어도, 실행 중인데 캡처·재생 경로가 빠져 있으면(기본 장치 분리 뒤 같은 "(시스템 기본)"을 다시 확인한 경우 등)
@@ -360,6 +594,24 @@ public partial class MainWindow : Window
         {
             ShowNotice(AudioNotices.EngineFaulted);
         }
+    }
+
+    internal static AppSettings ApplySettingsSelection(AppSettings current, SettingsWindow dialog)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(dialog);
+
+        return current with
+        {
+            CaptureDeviceId = dialog.SelectedCaptureDeviceId,
+            RenderDeviceId = dialog.SelectedRenderDeviceId,
+            WhisperModelPath = dialog.SelectedWhisperModelPath,
+            SourceLanguageHint = dialog.SelectedSourceLanguageHint,
+            SonioxModel = dialog.SelectedSonioxModel,
+            CaptionFontSize = dialog.SelectedCaptionFontSize,   // 상단 [글자 −/+]와 같은 설정값(L8)
+            MinutesFolderPath = dialog.SelectedMinutesFolderPath,
+            RemoteServerUrl = dialog.SelectedRemoteServerUrl,
+        };
     }
 
     // ---- 자막 ----
@@ -414,10 +666,34 @@ public partial class MainWindow : Window
 
     private void UpdateLatestButton()
     {
-        var following = CompareView.Visibility == Visibility.Visible
-            ? _leftTracker.IsFollowing && _rightTracker.IsFollowing
-            : _tracker.IsFollowing;
-        LatestButton.Visibility = following ? Visibility.Collapsed : Visibility.Visible;
+        var show = ShouldShowLatestButton(
+            isCompareView: CompareView.Visibility == Visibility.Visible,
+            isFollowing: _tracker.IsFollowing,
+            scrollableHeight: _scrollViewer?.ScrollableHeight,
+            isLeftFollowing: _leftTracker.IsFollowing,
+            leftScrollableHeight: _leftViewer?.ScrollableHeight,
+            isRightFollowing: _rightTracker.IsFollowing,
+            rightScrollableHeight: _rightViewer?.ScrollableHeight);
+        LatestButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal static bool ShouldShowLatestButton(
+        bool isCompareView,
+        bool isFollowing,
+        double? scrollableHeight,
+        bool isLeftFollowing = true,
+        double? leftScrollableHeight = null,
+        bool isRightFollowing = true,
+        double? rightScrollableHeight = null)
+    {
+        if (isCompareView)
+        {
+            var leftNeeds = (leftScrollableHeight ?? 0) > 0 && !isLeftFollowing;
+            var rightNeeds = (rightScrollableHeight ?? 0) > 0 && !isRightFollowing;
+            return leftNeeds || rightNeeds;
+        }
+
+        return (scrollableHeight ?? 0) > 0 && !isFollowing;
     }
 
     private void OnLatestClick(object sender, RoutedEventArgs e)
@@ -483,7 +759,7 @@ public partial class MainWindow : Window
 
         _settings = _settings with { CaptionFontSize = size };
         ApplyFontSize(size);
-        SaveSettings();
+        SaveSettings(explicitUserChange: true);
     }
 
     /// <summary>기본 자막 목록과 비교 화면 목록 2개에 같은 글자 크기를 적용한다(FR-020, AC-10).</summary>
@@ -730,13 +1006,59 @@ public partial class MainWindow : Window
         UpdateControls();
     }
 
+    private bool IsSessionBusy() =>
+        _session.IsRunning || _startPending || _stopPending || _session.IsEngineBusy;
+
+    internal readonly record struct MainControlStates(
+        string StartStopText,
+        bool StartStopEnabled,
+        bool BarStartStopEnabled,
+        bool SaveMinutesEnabled,
+        bool ExportExcelEnabled,
+        bool OpenMinutesEnabled,
+        bool EngineComboEnabled,
+        bool BarModeEnabled);
+
+    internal static MainControlStates ComputeControlStates(
+        bool isRunning,
+        bool startPending,
+        bool stopPending,
+        bool isEngineBusy,
+        bool isViewingLoadedMinutes,
+        bool isCompareEngine)
+    {
+        var running = isRunning || startPending;
+        var busy = isRunning || startPending || stopPending || isEngineBusy;
+        return new MainControlStates(
+            StartStopText: running ? "통역 중지" : "통역 시작",
+            StartStopEnabled: !stopPending,
+            BarStartStopEnabled: !stopPending,
+            SaveMinutesEnabled: !stopPending,
+            ExportExcelEnabled: !stopPending,
+            OpenMinutesEnabled: !busy,
+            EngineComboEnabled: !busy,
+            BarModeEnabled: !isViewingLoadedMinutes && !isCompareEngine);
+    }
+
     private void UpdateControls()
     {
-        var running = _session.IsRunning || _startPending;
-        StartStopButton.Content = running ? "통역 중지" : "통역 시작";
-        BarStartStopButton.Content = StartStopButton.Content;
+        var states = ComputeControlStates(
+            _session.IsRunning,
+            _startPending,
+            _stopPending,
+            _session.IsEngineBusy,
+            _minutes.IsViewingLoadedMinutes,
+            _settings.EngineId == EngineIds.Compare);
+        StartStopButton.Content = states.StartStopText;
+        BarStartStopButton.Content = states.StartStopText;
+        StartStopButton.IsEnabled = states.StartStopEnabled;
+        BarStartStopButton.IsEnabled = states.BarStartStopEnabled;
+        SaveMinutesButton.IsEnabled = states.SaveMinutesEnabled;
+        ExportExcelButton.IsEnabled = states.ExportExcelEnabled;
+        OpenMinutesButton.IsEnabled = states.OpenMinutesEnabled;
         // B2: 중지 뒤 정지 드레인(최대 약 11초) 동안에도 공급자가 살아 있으므로 엔진 선택을 잠근 채 둔다.
-        EngineCombo.IsEnabled = !running && !_session.IsEngineBusy;
+        EngineCombo.IsEnabled = states.EngineComboEnabled;
+        BarModeButton.IsEnabled = states.BarModeEnabled;
     }
 
     private void ShowNotice(string text)
@@ -746,15 +1068,24 @@ public partial class MainWindow : Window
         NoticeText.Text = text;
     }
 
-    private void SaveSettings()
+    private void SaveSettings(bool explicitUserChange = false) =>
+        TrySaveSettings(_settingsStore, _settings, ref _deferEmptySettingsSave, explicitUserChange);
+
+    internal static bool TrySaveSettings(
+        SettingsStore store, AppSettings settings, ref bool deferEmptySettingsSave, bool explicitUserChange)
     {
+        if (explicitUserChange) deferEmptySettingsSave = false;
+        if (deferEmptySettingsSave) return false;
+
         try
         {
-            _settingsStore.Save(_settings);
+            store.Save(settings);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // 설정 저장 실패는 동작을 막지 않는다. 다음 변경 때 다시 저장한다.
+            return false;
         }
     }
 
@@ -789,6 +1120,21 @@ public partial class MainWindow : Window
         catch (Exception)
         {
             // 정리 실패·시간 초과가 종료를 막지 않게 한다.
+        }
+
+        if (cleanedUp)
+        {
+            try
+            {
+                await Dispatcher.Yield(DispatcherPriority.Normal);
+                _store.FinalizeOpenRows();
+                _router.FinalizeOpenRows();
+                TryAutoSaveMinutes();
+            }
+            catch (Exception)
+            {
+                // 자동 저장 실패가 창 닫기를 막지 않게 한다.
+            }
         }
 
         try { _devices.Dispose(); } catch (Exception) { /* 위와 같다 */ }

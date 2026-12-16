@@ -1,7 +1,7 @@
 using System.Text;
-using Tli.Core.Captions;
+using Ali.Core.Captions;
 
-namespace Tli.Engines.Soniox;
+namespace Ali.Engines.Soniox;
 
 /// <summary>Soniox 토큰 스트림을 문장 ID 단위의 CaptionUpdate로 조립하는 상태기.</summary>
 public sealed class SonioxTranscriptAssembler
@@ -15,6 +15,11 @@ public sealed class SonioxTranscriptAssembler
     private readonly StringBuilder _finalTranslation = new();
     private readonly StringBuilder _nonFinalTranslation = new();
 
+    private readonly Dictionary<string, int> _finalSourceLangCounts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _nonFinalSourceLangCounts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _finalFallbackLangCounts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _nonFinalFallbackLangCounts = new(StringComparer.Ordinal);
+
     private long _sentenceSeq = 1;
     private int? _activeStartMs;
     private int? _activeEndMs;
@@ -22,6 +27,7 @@ public sealed class SonioxTranscriptAssembler
     private string? _lastClosedId;
     private string _lastClosedSource = string.Empty;
     private readonly StringBuilder _lastClosedTranslation = new();
+    private string? _lastClosedSourceLanguage;
     private TimeSpan? _lastClosedAudioStart;
     private TimeSpan? _lastClosedAudioEnd;
 
@@ -43,6 +49,8 @@ public sealed class SonioxTranscriptAssembler
         bool hadNonFinal = _nonFinalOriginal.Length > 0 || _nonFinalTranslation.Length > 0;
         _nonFinalOriginal.Clear();
         _nonFinalTranslation.Clear();
+        _nonFinalSourceLangCounts.Clear();
+        _nonFinalFallbackLangCounts.Clear();
 
         bool dirtyActive = hadNonFinal;
         bool dirtyLastClosed = false;
@@ -75,6 +83,7 @@ public sealed class SonioxTranscriptAssembler
                     if (token.IsFinal)
                     {
                         _lastClosedTranslation.Append(token.Text);
+                        _lastClosedSourceLanguage ??= NormalizeLanguage(token.SourceLanguage);
                         dirtyLastClosed = true;
                     }
 
@@ -84,10 +93,12 @@ public sealed class SonioxTranscriptAssembler
                 if (token.IsFinal)
                 {
                     _finalTranslation.Append(token.Text);
+                    IncrementLangCount(_finalFallbackLangCounts, token.SourceLanguage);
                 }
                 else
                 {
                     _nonFinalTranslation.Append(token.Text);
+                    IncrementLangCount(_nonFinalFallbackLangCounts, token.SourceLanguage);
                 }
 
                 dirtyActive = true;
@@ -95,6 +106,7 @@ public sealed class SonioxTranscriptAssembler
             else
             {
                 _lastClosedId = null;
+                _lastClosedSourceLanguage = null;
 
                 if (token.StartMs is { } startMs && (_activeStartMs is null || startMs < _activeStartMs))
                 {
@@ -109,10 +121,12 @@ public sealed class SonioxTranscriptAssembler
                 if (token.IsFinal)
                 {
                     _finalOriginal.Append(token.Text);
+                    IncrementLangCount(_finalSourceLangCounts, token.Language);
                 }
                 else
                 {
                     _nonFinalOriginal.Append(token.Text);
+                    IncrementLangCount(_nonFinalSourceLangCounts, token.Language);
                 }
 
                 dirtyActive = true;
@@ -139,6 +153,7 @@ public sealed class SonioxTranscriptAssembler
                     SourceState = CaptionState.Final,
                     TargetText = closedTarget,
                     TranslationState = TranslationState.Final,
+                    SourceLanguage = _lastClosedSourceLanguage,
                     EngineName = _engineName,
                     AudioStart = _lastClosedAudioStart,
                     AudioEnd = _lastClosedAudioEnd,
@@ -180,6 +195,7 @@ public sealed class SonioxTranscriptAssembler
                 SourceState = CaptionState.Final,
                 TargetText = null,
                 TranslationState = TranslationState.Interrupted,
+                SourceLanguage = _lastClosedSourceLanguage,
                 EngineName = _engineName,
                 AudioStart = _lastClosedAudioStart,
                 AudioEnd = _lastClosedAudioEnd,
@@ -188,6 +204,7 @@ public sealed class SonioxTranscriptAssembler
         }
 
         _lastClosedId = null;
+        _lastClosedSourceLanguage = null;
 
         if (HasActiveContent())
         {
@@ -197,6 +214,7 @@ public sealed class SonioxTranscriptAssembler
             bool hasNonFinalTrans = _nonFinalTranslation.Length > 0;
             TimeSpan? audioStart = ToSessionTime(_activeStartMs, audioOrigin);
             TimeSpan? audioEnd = ToSessionTime(_activeEndMs, audioOrigin);
+            string? sourceLanguage = ResolveActiveSourceLanguage();
 
             // 이미 확정된 번역이 있고 비확정 꼬리가 없으면 Final, 아니면 Interrupted(TargetText=null)
             var (targetText, translationState) = (finalTrans.Length > 0 && !hasNonFinalTrans)
@@ -213,6 +231,7 @@ public sealed class SonioxTranscriptAssembler
                 SourceState = CaptionState.Interrupted,
                 TargetText = targetText,
                 TranslationState = translationState,
+                SourceLanguage = sourceLanguage,
                 EngineName = _engineName,
                 AudioStart = audioStart,
                 AudioEnd = audioEnd,
@@ -240,6 +259,7 @@ public sealed class SonioxTranscriptAssembler
                 SourceState = CaptionState.Final,
                 TargetText = null,
                 TranslationState = TranslationState.Interrupted,
+                SourceLanguage = _lastClosedSourceLanguage,
                 EngineName = _engineName,
                 AudioStart = _lastClosedAudioStart,
                 AudioEnd = _lastClosedAudioEnd,
@@ -248,6 +268,7 @@ public sealed class SonioxTranscriptAssembler
         }
 
         _lastClosedId = null;
+        _lastClosedSourceLanguage = null;
 
         if (HasActiveContent())
         {
@@ -256,6 +277,7 @@ public sealed class SonioxTranscriptAssembler
             string translation = Combine(_finalTranslation, _nonFinalTranslation);
             TimeSpan? audioStart = ToSessionTime(_activeStartMs, audioOrigin);
             TimeSpan? audioEnd = ToSessionTime(_activeEndMs, audioOrigin);
+            string? sourceLanguage = ResolveActiveSourceLanguage();
 
             var (targetText, translationState) = translation.Length > 0
                 ? (translation, TranslationState.Final)
@@ -271,6 +293,7 @@ public sealed class SonioxTranscriptAssembler
                 SourceState = CaptionState.Final,
                 TargetText = targetText,
                 TranslationState = translationState,
+                SourceLanguage = sourceLanguage,
                 EngineName = _engineName,
                 AudioStart = audioStart,
                 AudioEnd = audioEnd,
@@ -325,6 +348,7 @@ public sealed class SonioxTranscriptAssembler
             SourceState = CaptionState.Partial,
             TargetText = targetText,
             TranslationState = translationState,
+            SourceLanguage = ResolveActiveSourceLanguage(),
             EngineName = _engineName,
             AudioStart = ToSessionTime(_activeStartMs, audioOrigin),
             AudioEnd = ToSessionTime(_activeEndMs, audioOrigin),
@@ -339,6 +363,7 @@ public sealed class SonioxTranscriptAssembler
         string translation = Combine(_finalTranslation, _nonFinalTranslation);
         TimeSpan? audioStart = ToSessionTime(_activeStartMs, audioOrigin);
         TimeSpan? audioEnd = ToSessionTime(_activeEndMs, audioOrigin);
+        string? sourceLanguage = ResolveActiveSourceLanguage();
 
         var (targetText, translationState) = translation.Length > 0
             ? (translation, TranslationState.Final)
@@ -354,12 +379,14 @@ public sealed class SonioxTranscriptAssembler
                 _lastClosedTranslation.Append(translation);
             }
 
+            _lastClosedSourceLanguage = sourceLanguage;
             _lastClosedAudioStart = audioStart;
             _lastClosedAudioEnd = audioEnd;
         }
         else
         {
             _lastClosedId = null;
+            _lastClosedSourceLanguage = null;
         }
 
         _sentenceSeq++;
@@ -372,6 +399,7 @@ public sealed class SonioxTranscriptAssembler
             SourceState = CaptionState.Final,
             TargetText = targetText,
             TranslationState = translationState,
+            SourceLanguage = sourceLanguage,
             EngineName = _engineName,
             AudioStart = audioStart,
             AudioEnd = audioEnd,
@@ -387,8 +415,56 @@ public sealed class SonioxTranscriptAssembler
         _nonFinalOriginal.Clear();
         _finalTranslation.Clear();
         _nonFinalTranslation.Clear();
+        _finalSourceLangCounts.Clear();
+        _nonFinalSourceLangCounts.Clear();
+        _finalFallbackLangCounts.Clear();
+        _nonFinalFallbackLangCounts.Clear();
         _activeStartMs = null;
         _activeEndMs = null;
+    }
+
+    private string? ResolveActiveSourceLanguage()
+        => PickMajorityLanguage(_finalSourceLangCounts)
+           ?? PickMajorityLanguage(_nonFinalSourceLangCounts)
+           ?? PickMajorityLanguage(_finalFallbackLangCounts)
+           ?? PickMajorityLanguage(_nonFinalFallbackLangCounts);
+
+    private static void IncrementLangCount(Dictionary<string, int> counts, string? rawLanguage)
+    {
+        string? lang = NormalizeLanguage(rawLanguage);
+        if (lang is null)
+        {
+            return;
+        }
+
+        counts[lang] = counts.TryGetValue(lang, out int current) ? current + 1 : 1;
+    }
+
+    private static string? PickMajorityLanguage(Dictionary<string, int> counts)
+    {
+        string? best = null;
+        int bestCount = 0;
+        foreach (var (lang, count) in counts)
+        {
+            if (count > bestCount)
+            {
+                best = lang;
+                bestCount = count;
+            }
+        }
+
+        return best;
+    }
+
+    private static string? NormalizeLanguage(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return null;
+        }
+
+        string normalized = code.Trim().ToLowerInvariant();
+        return normalized == "und" ? null : normalized;
     }
 
     private static string Combine(StringBuilder finalPart, StringBuilder nonFinalPart)

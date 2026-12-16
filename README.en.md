@@ -1,4 +1,4 @@
-# Audio Live Interpreter (ALI)
+# Auto Language Interpreter (ALI)
 
 [한국어](README.md) | English
 
@@ -19,16 +19,16 @@ The user interface is in Korean.
 
 ## Download
 
-Get the zip from the [Releases](../../releases) page, extract it, and run `Tli.App.exe`. The release build is self-contained, so you do not need to install .NET.
+Get the zip from the [Releases](../../releases) page, extract it, and run `Ali.App.exe`. The release build is self-contained, so you do not need to install .NET.
 
 The executable is not code-signed. If Windows shows a warning, choose "More info" and then "Run anyway".
 
 ## Build and run from source
 
 ```powershell
-dotnet build Tli.sln -c Release
-dotnet test Tli.sln -c Release
-.\src\Tli.App\bin\Release\net10.0-windows\Tli.App.exe
+dotnet build Ali.sln -c Release
+dotnet test Ali.sln -c Release
+.\src\Ali.App\bin\Release\net10.0-windows\Ali.App.exe
 ```
 
 ## Routing the sound
@@ -58,6 +58,19 @@ Your own voice from the microphone does not go to the virtual audio device, so i
 
 To listen and read at the same time, set the output to `둘 다` and choose a real speaker or headset as the playback endpoint. If the playback device is the virtual audio device itself, the sound loops back.
 
+## Minutes
+
+You can save transcripts as timestamped text (`.txt`) or Excel (`.xlsx`) minutes and reopen saved files later.
+
+- **Auto-save**: When captions exist, stopping interpretation or closing the window while running automatically saves the minutes to the configured folder. The default folder is `Documents\ALI\Minutes`, which you can change under `[설정] > 회의록 저장` (Minutes storage; default filename prefix: `ALI_yyyyMMdd_HHmmss`).
+- **Separate TXT files by language**:
+  - For foreign-language sessions, two files are saved: the original text (`<name>_<lang>.txt`) and the Korean translation (`<name>_ko.txt`).
+  - For Korean-only sessions, a single file (`<name>_ko.txt`) is saved.
+- **Top bar buttons**:
+  - `[저장]` (Save): Manually saves the current minutes as `.txt` files with your chosen folder and filename prefix.
+  - `[열기]` (Open): Opens a saved `.txt` minutes file. If a matching pair file with the same prefix (original and translation) exists in the same folder, it is detected automatically and displayed side by side (original on the left, translation on the right) with synchronized timestamps and sequence numbers.
+  - `[엑셀]` (Excel): Exports the current minutes to an `.xlsx` file (`회의록` sheet) with columns `번호`, `시각`, `내용 (한국어)` for Korean-only sessions, or `번호`, `시각`, `원문 (<lang>)`, `번역 (<lang>)` for bilingual sessions.
+
 ## Engines
 
 | Engine | Original text | Translation | You need | Notes |
@@ -83,16 +96,17 @@ Compare mode uses Whisper, so it is also pending verification.
 ## Privacy and external transmission
 
 - With the Soniox engine, captured audio is sent to Soniox servers. The status bar always shows whether audio is being sent externally while a session is running. Make sure you are allowed to send the meeting content to an external service.
-- Settings are saved in `%AppData%\TLI\settings.json`. The API key is not stored in that file.
+- Settings are saved in `%AppData%\ALI\settings.json`. The API key is not stored in that file.
+- Existing `TLI` settings (`%AppData%\TLI\settings.json`) and your Soniox API key are automatically migrated to `ALI` on first launch, with the originals preserved.
 - On startup the app asks whether to change the audio settings. If you agree, it sets the Windows default output to `CABLE Input` and restores the original device when you close the app. If you decline, it does not change any system audio settings.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `src/Tli.Core` | Caption store, output mode and device rules, the engine contract (`ISpeechProvider`), the settings model. No WPF dependency. |
-| `src/Tli.App` | The WPF app: main window, settings window, and `AudioSession`, which connects capture, playback, and the engine |
-| `src/Tli.Engines` | Soniox, Whisper, and compare mode adapters, and the API key store |
+| `src/Ali.Core` | Caption store, output mode and device rules, the engine contract (`ISpeechProvider`), the settings model. No WPF dependency. |
+| `src/Ali.App` | The WPF app: main window, settings window, and `AudioSession`, which connects capture, playback, and the engine |
+| `src/Ali.Engines` | Soniox, Whisper, and compare mode adapters, and the API key store |
 | `tests/` | Unit tests. They run without real audio devices or network access. |
 ## Known limitations
 

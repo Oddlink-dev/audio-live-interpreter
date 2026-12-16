@@ -1,10 +1,10 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
-using Tli.Engines.Vad;
-using Tli.Engines.Whisper;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
+using Ali.Engines.Vad;
+using Ali.Engines.Whisper;
 
-namespace Tli.Engines.Tests;
+namespace Ali.Engines.Tests;
 
 public sealed class WhisperSpeechProviderTests
 {
@@ -29,7 +29,7 @@ public sealed class WhisperSpeechProviderTests
     [Fact]
     public async Task Start_NonExistentModelFile_DoesNotDownload_SetsFaulted()
     {
-        string missingPath = Path.Combine(Path.GetTempPath(), $"tli-missing-{Guid.NewGuid():N}.bin");
+        string missingPath = Path.Combine(Path.GetTempPath(), $"ali-missing-{Guid.NewGuid():N}.bin");
         await using var provider = new WhisperSpeechProvider(new WhisperOptions { ModelPath = missingPath });
 
         await Assert.ThrowsAsync<FileNotFoundException>(() => provider.StartAsync(CancellationToken.None));
@@ -750,6 +750,163 @@ public sealed class WhisperSpeechProviderTests
         {
             Assert.DoesNotContain(updates, s => s.SourceText == "stale partial after overflow");
         }
+    }
+
+    [Theory]
+    [InlineData("en", "en")]
+    [InlineData("ko", "ko")]
+    [InlineData(" EN ", "en")]
+    [InlineData("auto", null)]
+    [InlineData("AUTO", null)]
+    [InlineData("   ", null)]
+    public async Task LanguageOption_PropagatesNormalizedSourceLanguageToPartialAndFinal(
+        string optionLanguage,
+        string? expectedSourceLanguage)
+    {
+        var transcriber = new FakeWhisperTranscriber((_, isFinal) =>
+            Task.FromResult(isFinal ? "Hello world." : "Hello"));
+        var options = new WhisperOptions
+        {
+            ModelPath = "unused-in-fake",
+            Language = optionLanguage,
+            Segmenter = new SegmenterOptions
+            {
+                PreRoll = TimeSpan.Zero,
+                MinSpeechDuration = TimeSpan.FromMilliseconds(320),
+                Hangover = TimeSpan.FromMilliseconds(320),
+                PartialInterval = TimeSpan.FromMilliseconds(640)
+            }
+        };
+
+        await using var provider = new WhisperSpeechProvider(options, _ => transcriber);
+        var updates = new List<CaptionSegment>();
+        var finalReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.CaptionUpdated += (_, u) =>
+        {
+            lock (updates)
+            {
+                updates.AddRange(u.Segments);
+                if (u.Segments.Any(s => s.SourceState == CaptionState.Final))
+                {
+                    finalReceived.TrySetResult();
+                }
+            }
+        };
+
+        await provider.StartAsync(CancellationToken.None);
+
+        var cursor = new AudioCursor();
+        await SendAsync(provider, cursor, ms: 640, amplitude: 0.1f);
+        await WaitUntilAsync(() => { lock (updates) return updates.Count >= 1; });
+        await SendAsync(provider, cursor, ms: 320, amplitude: 0f);
+
+        await finalReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await provider.StopAsync(CancellationToken.None);
+
+        var partial = Assert.Single(updates, s => s.SourceState == CaptionState.Partial);
+        var final = Assert.Single(updates, s => s.SourceState == CaptionState.Final);
+        Assert.Equal(expectedSourceLanguage, partial.SourceLanguage);
+        Assert.Equal(expectedSourceLanguage, final.SourceLanguage);
+    }
+
+    [Theory]
+    [InlineData("en", "en")]
+    [InlineData("ko", "ko")]
+    [InlineData("auto", null)]
+    public async Task LanguageOption_PropagatesSourceLanguageOnStopFlush(
+        string optionLanguage,
+        string? expectedSourceLanguage)
+    {
+        var transcriber = new FakeWhisperTranscriber((_, _) => Task.FromResult("flushed utterance"));
+        var options = new WhisperOptions
+        {
+            ModelPath = "unused-in-fake",
+            Language = optionLanguage,
+            Segmenter = new SegmenterOptions
+            {
+                PreRoll = TimeSpan.Zero,
+                MinSpeechDuration = TimeSpan.FromMilliseconds(320),
+                Hangover = TimeSpan.FromMilliseconds(640),
+                PartialInterval = TimeSpan.FromSeconds(10)
+            }
+        };
+
+        await using var provider = new WhisperSpeechProvider(options, _ => transcriber);
+        var received = new List<CaptionSegment>();
+        provider.CaptionUpdated += (_, u) => { lock (received) { received.AddRange(u.Segments); } };
+
+        await provider.StartAsync(CancellationToken.None);
+        var cursor = new AudioCursor();
+        await SendAsync(provider, cursor, ms: 640, amplitude: 0.1f);
+        await provider.StopAsync(CancellationToken.None);
+
+        var final = Assert.Single(received);
+        Assert.Equal(CaptionState.Final, final.SourceState);
+        Assert.Equal(expectedSourceLanguage, final.SourceLanguage);
+    }
+
+    [Theory]
+    [InlineData("en", "en")]
+    [InlineData("ko", "ko")]
+    [InlineData("auto", null)]
+    public async Task LanguageOption_PropagatesSourceLanguageOnTimeoutInterrupted(
+        string optionLanguage,
+        string? expectedSourceLanguage)
+    {
+        var transcriber = new FakeWhisperTranscriber(async (_, isFinal, ct) =>
+        {
+            if (!isFinal)
+            {
+                return "partial before timeout";
+            }
+
+            await Task.Delay(Timeout.Infinite, ct);
+            return "never";
+        });
+
+        var options = new WhisperOptions
+        {
+            ModelPath = "unused-in-fake",
+            Language = optionLanguage,
+            Segmenter = new SegmenterOptions
+            {
+                PreRoll = TimeSpan.Zero,
+                MinSpeechDuration = TimeSpan.FromMilliseconds(320),
+                Hangover = TimeSpan.FromMilliseconds(320),
+                PartialInterval = TimeSpan.FromMilliseconds(320)
+            }
+        };
+
+        await using var provider = new WhisperSpeechProvider(options, _ => transcriber)
+        {
+            FinalTimeoutOverride = TimeSpan.FromMilliseconds(80)
+        };
+
+        var interruptedSeen = new TaskCompletionSource<CaptionSegment>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hasPartial = false;
+        provider.CaptionUpdated += (_, u) =>
+        {
+            foreach (var seg in u.Segments)
+            {
+                if (seg.SourceState == CaptionState.Partial)
+                {
+                    Volatile.Write(ref hasPartial, true);
+                }
+                else if (seg.SourceState == CaptionState.Interrupted)
+                {
+                    interruptedSeen.TrySetResult(seg);
+                }
+            }
+        };
+
+        await provider.StartAsync(CancellationToken.None);
+        var cursor = new AudioCursor();
+        await SendAsync(provider, cursor, ms: 320, amplitude: 0.1f);
+        await WaitUntilAsync(() => Volatile.Read(ref hasPartial));
+        await SendAsync(provider, cursor, ms: 320, amplitude: 0f);
+
+        var interrupted = await interruptedSeen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(expectedSourceLanguage, interrupted.SourceLanguage);
     }
 
     private sealed class AudioCursor

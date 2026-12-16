@@ -1,7 +1,7 @@
 using NAudio.Wave;
-using Tli.Core.Audio;
+using Ali.Core.Audio;
 
-namespace Tli.Core.Tests;
+namespace Ali.Core.Tests;
 
 public class AudioPipelineTests
 {

@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
-using Tli.Engines.Vad;
+using Ali.Engines.Vad;
 
-namespace Tli.Engines.Tests;
+namespace Ali.Engines.Tests;
 
 public sealed class EnergyVadTests
 {

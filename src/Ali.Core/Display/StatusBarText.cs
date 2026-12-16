@@ -1,7 +1,7 @@
 using System.Globalization;
-using Tli.Core.Engines;
+using Ali.Core.Engines;
 
-namespace Tli.Core.Display;
+namespace Ali.Core.Display;
 
 /// <summary>상태줄·지표에 쓰는 고정 표기(FR-021). 비용은 알 수 없으므로 표시하지 않는다.</summary>
 public static class StatusBarText

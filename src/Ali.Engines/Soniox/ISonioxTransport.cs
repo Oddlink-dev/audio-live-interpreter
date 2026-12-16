@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 
-namespace Tli.Engines.Soniox;
+namespace Ali.Engines.Soniox;
 
 /// <summary>Soniox WebSocket 전송 계층 추상화(단위 테스트에서 가짜 전송으로 대체).</summary>
 public interface ISonioxTransport : IAsyncDisposable

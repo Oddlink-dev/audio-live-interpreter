@@ -1,7 +1,7 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
 
-namespace Tli.Core.Engines;
+namespace Ali.Core.Engines;
 
 /// <summary>가짜 엔진 스크립트의 한 단계. Delay 뒤에 Update를 내보낸다.</summary>
 public sealed record FakeScriptStep(TimeSpan Delay, CaptionUpdate Update);
@@ -10,7 +10,7 @@ public sealed record FakeScriptStep(TimeSpan Delay, CaptionUpdate Update);
 public static class FakeScripts
 {
     private static readonly TimeSpan StepGap = TimeSpan.FromMilliseconds(250);
-    private const string Filler = "자막 테스트 문장입니다 ";
+    private const string Filler = "Sample caption sentence ";
 
     public static IReadOnlyList<FakeScriptStep> Demo(string idPrefix, int sentenceCount = 40)
     {
@@ -27,9 +27,10 @@ public static class FakeScripts
             var id = IdOf(i);
             var source = SourceFor(i);
             var target = TargetFor(i);
+            var at = now.AddSeconds(i);
 
             // (a) 원문 절반, 번역 대기
-            Add(CaptionUpdate.Upsert(Seg(id, Head(source), CaptionState.Partial, TranslationState.Pending, null, now)));
+            Add(CaptionUpdate.Upsert(Seg(id, Head(source), CaptionState.Partial, TranslationState.Pending, null, at)));
 
             foreach (var (pending, pendingTarget) in deferred)
             {
@@ -39,12 +40,12 @@ public static class FakeScripts
             deferred.Clear();
 
             // (b) 원문 전체, 번역 절반
-            Add(CaptionUpdate.Upsert(Seg(id, source, CaptionState.Partial, TranslationState.Partial, Head(target), now)));
+            Add(CaptionUpdate.Upsert(Seg(id, source, CaptionState.Partial, TranslationState.Partial, Head(target), at)));
 
             if (i % 4 == 0)
             {
                 // (c1) 원문 확정, 번역 대기(R4)
-                var sourceFinal = Seg(id, source, CaptionState.Final, TranslationState.Pending, null, now);
+                var sourceFinal = Seg(id, source, CaptionState.Final, TranslationState.Pending, null, at);
                 Add(CaptionUpdate.Upsert(sourceFinal));
 
                 if (i == sentenceCount - 1)
@@ -59,13 +60,13 @@ public static class FakeScripts
             else
             {
                 // (c) 원문·번역 확정
-                Add(CaptionUpdate.Upsert(Seg(id, source, CaptionState.Final, TranslationState.Final, target, now)));
+                Add(CaptionUpdate.Upsert(Seg(id, source, CaptionState.Final, TranslationState.Final, target, at)));
 
                 if (i == 10)
                 {
                     // 병합: S-0009 + S-0010 → S-0009
                     var merged = Seg(IdOf(9), SourceFor(9) + " " + SourceFor(10), CaptionState.Final, TranslationState.Final,
-                        TargetFor(9) + " " + TargetFor(10), now);
+                        TargetFor(9) + " " + TargetFor(10), at);
                     Add(CaptionUpdate.Replace([IdOf(9), IdOf(10)], merged));
                 }
 
@@ -74,8 +75,8 @@ public static class FakeScripts
                     // 분할: S-0015 → S-0015-1, S-0015-2
                     var mid = source.Length / 2;
                     Add(CaptionUpdate.Replace([id],
-                        Seg(id + "-1", source[..mid], CaptionState.Final, TranslationState.Final, target + " (1)", now),
-                        Seg(id + "-2", source[mid..], CaptionState.Final, TranslationState.Final, target + " (2)", now)));
+                        Seg(id + "-1", source[..mid], CaptionState.Final, TranslationState.Final, target + " (1)", at),
+                        Seg(id + "-2", source[mid..], CaptionState.Final, TranslationState.Final, target + " (2)", at)));
                 }
             }
         }
@@ -86,8 +87,8 @@ public static class FakeScripts
     // i%5==0: 긴 원문 + 짧은 번역. 그 외 i%7==0: 짧은 원문 + 긴 번역. i=35처럼 겹치면 i%5가 우선한다.
     private static string SourceFor(int i) =>
         i % 5 == 0 ? string.Concat(Enumerable.Repeat(Filler, 20)) + i
-        : i % 7 == 0 ? $"짧은 원문 {i}"
-        : $"중간 길이 원문 {i}입니다";
+        : i % 7 == 0 ? $"Short source {i}"
+        : $"Medium length source {i}";
 
     private static string TargetFor(int i) =>
         i % 5 == 0 ? $"짧은 번역 {i}"
@@ -104,6 +105,7 @@ public static class FakeScripts
         SourceState = state,
         TranslationState = translation,
         TargetText = target,
+        SourceLanguage = "en",
         UpdatedAt = at,
     };
 }

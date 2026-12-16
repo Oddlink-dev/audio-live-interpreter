@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
 
-namespace Tli.Core.Captions;
+namespace Ali.Core.Captions;
 
 /// <summary>문장 ID 기준 자막 행 목록. 스레드 안전하지 않으므로 UI 스레드에서만 호출한다.</summary>
 public sealed class CaptionStore
@@ -40,6 +40,19 @@ public sealed class CaptionStore
     }
 
     public void Clear() => _rows.Clear();
+
+    /// <summary>검증을 먼저 수행한 뒤 기존 목록을 O(N)으로 일괄 교체한다. 검증 실패 시 목록을 바꾸지 않는다.</summary>
+    public void ReplaceAll(IReadOnlyList<CaptionSegment> segments)
+    {
+        ArgumentNullException.ThrowIfNull(segments);
+        Validate(segments);
+
+        _rows.Clear();
+        foreach (var segment in segments)
+        {
+            _rows.Add(new CaptionRow(segment));
+        }
+    }
 
     private static void Validate(IReadOnlyList<CaptionSegment> segments)
     {

@@ -1,4 +1,4 @@
-namespace Tli.Core.Engines;
+namespace Ali.Core.Engines;
 
 /// <summary>엔진 목록 한 항목. IsSupported=false는 목록에만 보이고 실행되지 않는다.</summary>
 public sealed record EngineOption(string Id, string DisplayName, bool IsSupported)
@@ -8,7 +8,7 @@ public sealed record EngineOption(string Id, string DisplayName, bool IsSupporte
 }
 
 /// <summary>
-/// 등록형 엔진 목록(R17). Tli.Core는 Tli.Engines를 참조하지 않는다 — 앱이 시작할 때 등록한다(순환 방지).
+/// 등록형 엔진 목록(R17). Ali.Core는 Ali.Engines를 참조하지 않는다 — 앱이 시작할 때 등록한다(순환 방지).
 /// </summary>
 public sealed class EngineCatalog
 {

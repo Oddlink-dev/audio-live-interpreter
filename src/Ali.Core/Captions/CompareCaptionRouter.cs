@@ -1,4 +1,4 @@
-namespace Tli.Core.Captions;
+namespace Ali.Core.Captions;
 
 /// <summary>
 /// 비교 모드(FR-012): 세그먼트의 EngineName으로 좌/우 CaptionStore에 나눠 넣는다.
@@ -62,4 +62,13 @@ public sealed class CompareCaptionRouter
 
     /// <summary>R10: 양쪽 모두 열린 행을 종결한다. 바뀐 행 수를 반환한다.</summary>
     public int FinalizeOpenRows() => Left.FinalizeOpenRows() + Right.FinalizeOpenRows();
+
+    /// <summary>양쪽 자막 목록과 엔진 이름 설정을 초기화한다.</summary>
+    public void Clear()
+    {
+        Left.Clear();
+        Right.Clear();
+        LeftName = null;
+        RightName = null;
+    }
 }

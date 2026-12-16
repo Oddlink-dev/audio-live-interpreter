@@ -1,6 +1,7 @@
-using Tli.Core.Captions;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
 
-namespace Tli.Core.Tests;
+namespace Ali.Core.Tests;
 
 public class CaptionTests
 {
@@ -13,7 +14,8 @@ public class CaptionTests
         TranslationState translation = TranslationState.NotProvided,
         string? target = null,
         TimeSpan? audioEnd = null,
-        DateTimeOffset? at = null) => new()
+        DateTimeOffset? at = null,
+        string? sourceLanguage = null) => new()
     {
         SentenceId = id,
         SourceText = text,
@@ -22,6 +24,7 @@ public class CaptionTests
         TargetText = target,
         AudioEnd = audioEnd,
         UpdatedAt = at ?? T0,
+        SourceLanguage = sourceLanguage,
     };
 
     [Fact]
@@ -371,5 +374,128 @@ public class CaptionTests
 
         Assert.False(scroll);
         Assert.False(tracker.IsFollowing);
+    }
+
+    [Fact]
+    public void SourceLanguage_PropagatesOnCreate_AndNotifiesWhenChanged()
+    {
+        var store = new CaptionStore();
+        store.Apply(CaptionUpdate.Upsert(Seg("a", sourceLanguage: "en")));
+        var row = store.Rows[0];
+        Assert.Equal("en", row.SourceLanguage);
+
+        var raised = new List<string?>();
+        row.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        Assert.False(store.Apply(CaptionUpdate.Upsert(Seg("a", sourceLanguage: "en", at: T0.AddSeconds(1)))));
+        Assert.Empty(raised);
+
+        Assert.True(store.Apply(CaptionUpdate.Upsert(Seg("a", sourceLanguage: "ja"))));
+        Assert.Equal("ja", row.SourceLanguage);
+        Assert.Equal(new[] { nameof(CaptionRow.SourceLanguage) }, raised);
+
+        raised.Clear();
+        Assert.True(store.Apply(CaptionUpdate.Upsert(Seg("a", sourceLanguage: null))));
+        Assert.Null(row.SourceLanguage);
+        Assert.Equal(new[] { nameof(CaptionRow.SourceLanguage) }, raised);
+    }
+
+    [Fact]
+    public void ReplaceAll_ReplacesExistingRows_AndSupportsLargeBatch()
+    {
+        var store = new CaptionStore();
+        store.Apply(CaptionUpdate.Upsert(Seg("old-1"), Seg("old-2")));
+
+        var batch = Enumerable.Range(0, 5000)
+            .Select(i => Seg($"S-{i:00000}", text: $"line {i}", source: CaptionState.Final,
+                translation: TranslationState.Final, target: $"번역 {i}", at: T0.AddSeconds(i), sourceLanguage: "en"))
+            .ToArray();
+
+        store.ReplaceAll(batch);
+
+        Assert.Equal(5000, store.Rows.Count);
+        Assert.Equal("S-00000", store.Rows[0].SentenceId);
+        Assert.Equal("en", store.Rows[0].SourceLanguage);
+        Assert.Equal("S-04999", store.Rows[^1].SentenceId);
+        Assert.DoesNotContain(store.Rows, r => r.SentenceId == "old-1");
+
+        store.ReplaceAll(Array.Empty<CaptionSegment>());
+        Assert.Empty(store.Rows);
+    }
+
+    [Fact]
+    public void ReplaceAll_InvalidSegments_ThrowsAndLeavesExistingRowsUntouched()
+    {
+        var store = new CaptionStore();
+        store.Apply(CaptionUpdate.Upsert(
+            Seg("keep-1", text: "기존1", sourceLanguage: "ko"),
+            Seg("keep-2", text: "기존2", sourceLanguage: "en")));
+        var originalFirst = store.Rows[0];
+        var originalSecond = store.Rows[1];
+
+        Assert.Throws<ArgumentException>(() => store.ReplaceAll(new[] { Seg("dup"), Seg("dup") }));
+        Assert.Throws<ArgumentException>(() => store.ReplaceAll(new[] { Seg("x", translation: TranslationState.Final, target: null) }));
+        Assert.Throws<ArgumentException>(() => store.ReplaceAll(new[] { Seg("x", translation: TranslationState.Pending, target: "유령") }));
+
+        Assert.Equal(2, store.Rows.Count);
+        Assert.Same(originalFirst, store.Rows[0]);
+        Assert.Same(originalSecond, store.Rows[1]);
+        Assert.Equal("기존1", store.Rows[0].SourceText);
+        Assert.Equal("기존2", store.Rows[1].SourceText);
+    }
+
+    [Fact]
+    public void CompareCaptionRouter_Clear_ResetsStoresAndEngineNames()
+    {
+        var router = new CompareCaptionRouter();
+        router.SetEngines("Soniox", "Whisper");
+        router.Apply(CaptionUpdate.Upsert(
+            new CaptionSegment { SentenceId = "s1", SourceText = "hello", SourceState = CaptionState.Partial, UpdatedAt = T0, EngineName = "Soniox" },
+            new CaptionSegment { SentenceId = "w1", SourceText = "world", SourceState = CaptionState.Partial, UpdatedAt = T0, EngineName = "Whisper" }));
+
+        Assert.True(router.IsConfigured);
+        Assert.Single(router.Left.Rows);
+        Assert.Single(router.Right.Rows);
+
+        router.Clear();
+
+        Assert.False(router.IsConfigured);
+        Assert.Null(router.LeftName);
+        Assert.Null(router.RightName);
+        Assert.Empty(router.Left.Rows);
+        Assert.Empty(router.Right.Rows);
+        Assert.Throws<InvalidOperationException>(() => router.Apply(CaptionUpdate.Upsert(
+            new CaptionSegment { SentenceId = "s2", SourceText = "after", SourceState = CaptionState.Partial, UpdatedAt = T0, EngineName = "Soniox" })));
+    }
+
+    [Fact]
+    public void FakeScripts_Demo_SetsEnglishSourceLanguageAndSequentialTimestamps()
+    {
+        var steps = FakeScripts.Demo("D-");
+        Assert.All(steps, step => Assert.All(step.Update.Segments, seg =>
+        {
+            Assert.Equal("en", seg.SourceLanguage);
+            Assert.False(string.IsNullOrWhiteSpace(seg.SourceText));
+        }));
+
+        var store = new CaptionStore();
+        foreach (var step in steps)
+        {
+            store.Apply(step.Update);
+        }
+
+        Assert.Equal(40, store.Rows.Count);
+        Assert.StartsWith("Sample caption sentence ", store.Rows[0].SourceText);
+        Assert.Equal("Medium length source 1", store.Rows[1].SourceText);
+        Assert.Equal("Short source 7", store.Rows[7].SourceText);
+        Assert.Equal(TimeSpan.FromSeconds(1), store.Rows[1].UpdatedAt - store.Rows[0].UpdatedAt);
+        Assert.Equal(TimeSpan.FromSeconds(39), store.Rows[^1].UpdatedAt - store.Rows[0].UpdatedAt);
+
+        for (var i = 1; i < store.Rows.Count; i++)
+        {
+            Assert.True(store.Rows[i - 1].UpdatedAt <= store.Rows[i].UpdatedAt);
+        }
+
+        Assert.All(store.Rows, row => Assert.Equal("en", row.SourceLanguage));
     }
 }

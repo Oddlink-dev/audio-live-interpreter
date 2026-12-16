@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text.Json;
 
-namespace Tli.Engines.Soniox;
+namespace Ali.Engines.Soniox;
 
 public sealed record SonioxOptions
 {

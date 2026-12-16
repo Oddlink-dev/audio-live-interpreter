@@ -1,4 +1,4 @@
-namespace Tli.Core.Captions;
+namespace Ali.Core.Captions;
 
 /// <summary>맨 아래 따라가기 on/off 판정. 순수 로직이며 실제 스크롤은 호출자가 수행한다.</summary>
 public sealed class AutoFollowTracker
@@ -40,4 +40,6 @@ public sealed class AutoFollowTracker
     }
 
     public void Resume() => IsFollowing = true;
+
+    public void Pause() => IsFollowing = false;
 }

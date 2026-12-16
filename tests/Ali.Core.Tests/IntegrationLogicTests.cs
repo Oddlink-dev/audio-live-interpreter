@@ -1,10 +1,10 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Display;
-using Tli.Core.Engines;
-using Tli.Core.Settings;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Display;
+using Ali.Core.Engines;
+using Ali.Core.Settings;
 
-namespace Tli.Core.Tests;
+namespace Ali.Core.Tests;
 
 public class IntegrationLogicTests
 {

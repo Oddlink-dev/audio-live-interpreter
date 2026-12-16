@@ -1,9 +1,9 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
-using Tli.Engines.Secrets;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
+using Ali.Engines.Secrets;
 
-namespace Tli.Engines.Soniox;
+namespace Ali.Engines.Soniox;
 
 /// <summary>Soniox 실시간 WebSocket 어댑터(ISpeechProvider). 키 가드·토큰 상태기·상한 있는 지수 백오프 재연결을 포함한다.</summary>
 public sealed class SonioxSpeechProvider : ISpeechProvider

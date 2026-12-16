@@ -20,7 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Tli.App\Tli.App.csproj" />
+    <ProjectReference Include="..\..\src\Ali.App\Ali.App.csproj" />
   </ItemGroup>
 
 </Project>

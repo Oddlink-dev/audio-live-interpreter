@@ -1,11 +1,11 @@
-using Tli.Core.Modes;
-using Tli.Core.Settings;
+using Ali.Core.Modes;
+using Ali.Core.Settings;
 
-namespace Tli.Core.Tests;
+namespace Ali.Core.Tests;
 
 public class SettingsTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "tli-settings-tests-" + Guid.NewGuid());
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "ali-settings-tests-" + Guid.NewGuid());
 
     public void Dispose()
     {
@@ -28,6 +28,8 @@ public class SettingsTests : IDisposable
         Assert.Equal("en", settings.SourceLanguageHint);
         Assert.Equal("ko", settings.TargetLanguage);
         Assert.Equal("stt-rt-v6", settings.SonioxModel);
+        Assert.Null(settings.MinutesFolderPath);
+        Assert.Equal("ws://100.92.119.24:8790/ws/transcribe", settings.RemoteServerUrl);
     }
 
     [Fact]
@@ -98,6 +100,8 @@ public class SettingsTests : IDisposable
             SourceLanguageHint = "ko",
             TargetLanguage = "en",
             SonioxModel = "stt-rt-v5",
+            MinutesFolderPath = @"C:\Minutes\ALI",
+            RemoteServerUrl = "wss://cohere.internal:9443/ws/transcribe",
         };
 
         store.Save(expected);
@@ -105,5 +109,37 @@ public class SettingsTests : IDisposable
 
         Assert.Equal(expected, loaded);
         Assert.Contains("\"Both\"", File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData(null, "ws://100.92.119.24:8790/ws/transcribe")]
+    [InlineData("", "ws://100.92.119.24:8790/ws/transcribe")]
+    [InlineData("   ", "ws://100.92.119.24:8790/ws/transcribe")]
+    [InlineData("ws://100.92.119.24:8790/ws/transcribe", "ws://100.92.119.24:8790/ws/transcribe")]
+    [InlineData("  wss://nano.internal:8443/ws/transcribe  ", "wss://nano.internal:8443/ws/transcribe")]
+    [InlineData("WS://LocalHost:8790/ws/transcribe", "ws://localhost:8790/ws/transcribe")]
+    public void TryNormalizeWebSocketUrl_ValidOrBlank_Normalizes(string? input, string expected)
+    {
+        var ok = SettingsInput.TryNormalizeWebSocketUrl(input, out var normalized);
+
+        Assert.True(ok);
+        Assert.Equal(expected, normalized);
+    }
+
+    [Theory]
+    [InlineData("http://100.92.119.24:8790/ws/transcribe")]
+    [InlineData("https://nano.internal/ws/transcribe")]
+    [InlineData("ftp://nano.internal/ws")]
+    [InlineData("ws://")]
+    [InlineData("ws:///ws/transcribe")]
+    [InlineData("ws://:8790/ws/transcribe")]
+    [InlineData("ws://host with space/ws")]
+    [InlineData("not-a-url")]
+    public void TryNormalizeWebSocketUrl_Invalid_ReturnsFalse(string input)
+    {
+        var ok = SettingsInput.TryNormalizeWebSocketUrl(input, out var normalized);
+
+        Assert.False(ok);
+        Assert.Equal(string.Empty, normalized);
     }
 }

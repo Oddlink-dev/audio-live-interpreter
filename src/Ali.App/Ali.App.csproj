@@ -4,7 +4,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
-    <AssemblyName>Tli.App</AssemblyName>
+    <AssemblyName>Ali.App</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Tli.App.Tests" />
+    <InternalsVisibleTo Include="Ali.App.Tests" />
   </ItemGroup>
 
   <ItemGroup>
@@ -22,8 +22,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Tli.Core\Tli.Core.csproj" />
-    <ProjectReference Include="..\Tli.Engines\Tli.Engines.csproj" />
+    <ProjectReference Include="..\Ali.Core\Ali.Core.csproj" />
+    <ProjectReference Include="..\Ali.Engines\Ali.Engines.csproj" />
   </ItemGroup>
 
 </Project>

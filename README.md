@@ -1,4 +1,4 @@
-# Audio Live Interpreter (ALI)
+# Auto Language Interpreter (ALI)
 
 한국어 | [English](README.en.md)
 
@@ -17,16 +17,16 @@ PC에서 나는 소리(Teams 회의, 유튜브 등)를 받아 실시간 원문 �
 
 ## 내려받기
 
-[Releases](../../releases) 페이지에서 zip을 받아 압축을 풀고 `Tli.App.exe`를 실행합니다. 배포본에는 .NET이 함께 들어 있어 따로 설치할 필요가 없습니다.
+[Releases](../../releases) 페이지에서 zip을 받아 압축을 풀고 `Ali.App.exe`를 실행합니다. 배포본에는 .NET이 함께 들어 있어 따로 설치할 필요가 없습니다.
 
 서명되지 않은 프로그램이라 Windows 경고가 뜨면 "추가 정보 → 실행"을 누르세요.
 
 ## 소스에서 빌드와 실행
 
 ```powershell
-dotnet build Tli.sln -c Release
-dotnet test Tli.sln -c Release
-.\src\Tli.App\bin\Release\net10.0-windows\Tli.App.exe
+dotnet build Ali.sln -c Release
+dotnet test Ali.sln -c Release
+.\src\Ali.App\bin\Release\net10.0-windows\Ali.App.exe
 ```
 
 ## 소리 연결
@@ -56,6 +56,19 @@ VB-CABLE이 설치돼 있으면 앱을 켤 때 Windows 기본 출력을 `CABLE I
 
 소리를 들으면서 자막도 보려면 출력을 `둘 다`로 하고, 재생 endpoint를 실제 스피커나 헤드셋으로 지정하세요. 재생 장치가 가상 오디오 장치와 겹치면 소리가 맴돕니다.
 
+## 회의록
+
+통역 내용을 시각 정보가 포함된 텍스트(`.txt`)와 Excel(`.xlsx`) 회의록으로 저장하고 다시 불러올 수 있습니다.
+
+- **자동 저장**: 자막이 있는 상태에서 통역을 중지하거나 실행 중에 창을 닫으면 지정한 폴더에 회의록이 자동으로 저장됩니다. 기본 폴더는 `내 문서\ALI\Minutes`이며 `[설정] > 회의록 저장`에서 변경할 수 있습니다(기본 파일명 접두사: `ALI_yyyyMMdd_HHmmss`).
+- **언어별 TXT 분리 저장**:
+  - 외국어 통역 시 원문(`<이름>_<언어코드>.txt`)과 한국어 번역(`<이름>_ko.txt`) **2개 파일**로 분리 저장합니다.
+  - 한국어 단독 통역 시 `<이름>_ko.txt` **1개 파일**만 저장합니다.
+- **상단 버튼**:
+  - `[저장]`: 현재 회의록을 원하는 폴더와 이름으로 `.txt` 파일에 수동 저장합니다.
+  - `[열기]`: 저장된 `.txt` 회의록을 불러옵니다. 같은 접두사를 가진 쌍 파일(원문 파일과 번역 파일)이 같은 폴더에 있으면 자동으로 감지해 시각과 순번 싱크를 맞추어 왼쪽(원문)과 오른쪽(번역)에 나란히 표시합니다.
+  - `[엑셀]`: 현재 회의록을 `.xlsx` 파일(`회의록` 시트)로 내보냅니다. 한국어 단독은 `번호`, `시각`, `내용 (한국어)` 열로, 외국어/이중언어는 `번호`, `시각`, `원문 (<언어코드>)`, `번역 (<언어코드>)` 열로 저장합니다.
+
 ## 엔진
 
 | 엔진 | 원문 | 번역 | 준비물 | 비고 |
@@ -81,16 +94,17 @@ VB-CABLE이 설치돼 있으면 앱을 켤 때 Windows 기본 출력을 `CABLE I
 ## 개인정보와 외부 전송
 
 - Soniox 엔진을 쓰면 캡처한 소리가 Soniox 서버로 전송됩니다. 통역 중에는 상태줄에 외부 전송 여부가 항상 표시됩니다. 회의 내용을 외부로 보내도 되는지 먼저 확인하세요.
-- 설정은 `%AppData%\TLI\settings.json`에 저장됩니다. API 키는 이 파일에 저장하지 않습니다.
+- 설정은 `%AppData%\ALI\settings.json`에 저장됩니다. API 키는 이 파일에 저장하지 않습니다.
+- 기존 `TLI` 설정(`%AppData%\TLI\settings.json`)과 Soniox API 키는 첫 실행 시 `ALI`로 자동 마이그레이션되며 원본은 보존됩니다.
 - 앱을 켤 때 "오디오 설정을 바꾸시겠습니까?"라고 묻습니다. 동의하면 Windows 기본 출력을 `CABLE Input`으로 바꾸고, 앱을 끌 때 원래 장치로 되돌립니다. 거절하면 시스템 오디오 설정을 바꾸지 않습니다.
 
 ## 폴더 구조
 
 | 경로 | 내용 |
 |---|---|
-| `src/Tli.Core` | 자막 저장소, 출력 모드·장치 규칙, 엔진 계약(`ISpeechProvider`), 설정 모델. WPF에 의존하지 않습니다. |
-| `src/Tli.App` | WPF 앱: 메인 창, 설정 창, 캡처·재생·엔진을 잇는 `AudioSession` |
-| `src/Tli.Engines` | Soniox·Whisper·비교 모드 어댑터, API 키 저장소 |
+| `src/Ali.Core` | 자막 저장소, 출력 모드·장치 규칙, 엔진 계약(`ISpeechProvider`), 설정 모델. WPF에 의존하지 않습니다. |
+| `src/Ali.App` | WPF 앱: 메인 창, 설정 창, 캡처·재생·엔진을 잇는 `AudioSession` |
+| `src/Ali.Engines` | Soniox·Whisper·비교 모드 어댑터, API 키 저장소 |
 | `tests/` | 단위 테스트. 실제 오디오 장치나 네트워크 없이 돕니다. |
 ## 알려진 한계
 

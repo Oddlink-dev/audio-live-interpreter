@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 
-namespace Tli.Engines.Vad;
+namespace Ali.Engines.Vad;
 
 /// <summary>16kHz mono PCM16 LE 1프레임 단위 음성 활동 감지기.</summary>
 public interface IVoiceActivityDetector

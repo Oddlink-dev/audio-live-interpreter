@@ -1,10 +1,10 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Display;
-using Tli.Core.Engines;
-using Tli.Core.Modes;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Display;
+using Ali.Core.Engines;
+using Ali.Core.Modes;
 
-namespace Tli.Core.Tests;
+namespace Ali.Core.Tests;
 
 /// <summary>리뷰 07 재구현분(M2, M6, M7, L4)의 순수 규칙 테스트.</summary>
 public class ReviewFixCoreTests

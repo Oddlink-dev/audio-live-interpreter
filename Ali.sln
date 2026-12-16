@@ -5,19 +5,19 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72D-47B6-A68D-7590B98EB39B}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tli.Core", "src\Tli.Core\Tli.Core.csproj", "{0B62153E-CFEE-4673-AECD-AF74B02417D5}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ali.Core", "src\Ali.Core\Ali.Core.csproj", "{0B62153E-CFEE-4673-AECD-AF74B02417D5}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tli.Core.Tests", "tests\Tli.Core.Tests\Tli.Core.Tests.csproj", "{8F409BE1-17BC-41F5-BB2A-515B76DDBA6B}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ali.Core.Tests", "tests\Ali.Core.Tests\Ali.Core.Tests.csproj", "{8F409BE1-17BC-41F5-BB2A-515B76DDBA6B}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tli.Engines", "src\Tli.Engines\Tli.Engines.csproj", "{12753564-FEC7-4E64-B0D1-1E12FCF51D7F}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ali.Engines", "src\Ali.Engines\Ali.Engines.csproj", "{12753564-FEC7-4E64-B0D1-1E12FCF51D7F}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tli.Engines.Tests", "tests\Tli.Engines.Tests\Tli.Engines.Tests.csproj", "{D71229EE-9DDC-4E2C-B7F7-E20346406A56}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ali.Engines.Tests", "tests\Ali.Engines.Tests\Ali.Engines.Tests.csproj", "{D71229EE-9DDC-4E2C-B7F7-E20346406A56}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tli.App", "src\Tli.App\Tli.App.csproj", "{EB23249E-1570-4958-8470-FCCAB6B9B87F}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ali.App", "src\Ali.App\Ali.App.csproj", "{EB23249E-1570-4958-8470-FCCAB6B9B87F}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tli.App.Tests", "tests\Tli.App.Tests\Tli.App.Tests.csproj", "{AD1A989E-BEE8-4DE7-B9B2-1537A089BD7D}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ali.App.Tests", "tests\Ali.App.Tests\Ali.App.Tests.csproj", "{AD1A989E-BEE8-4DE7-B9B2-1537A089BD7D}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

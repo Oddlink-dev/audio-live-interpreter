@@ -1,10 +1,11 @@
-using Tli.Core.Display;
-using Tli.Core.Engines;
-using Tli.Engines.Compare;
-using Tli.Engines.Soniox;
-using Tli.Engines.Whisper;
+using Ali.Core.Display;
+using Ali.Core.Engines;
+using Ali.Engines.Cohere;
+using Ali.Engines.Compare;
+using Ali.Engines.Soniox;
+using Ali.Engines.Whisper;
 
-namespace Tli.App.Audio;
+namespace Ali.App.Audio;
 
 /// <summary>
 /// 공급자의 EngineStatus와 고정 메시지를 사용자용 고정 문구로 바꾼다(FR-023, AC-08).
@@ -26,6 +27,10 @@ public static class EngineNoticeMapper
     public const string CompareBothFaulted = "비교 모드: 두 엔진 모두 시작하지 못했습니다 — [설정]에서 키와 모델을 확인하세요.";
     public const string ComparePartialFault = "비교 모드: 한쪽 엔진에 오류가 발생했습니다 — 나머지 엔진은 계속 실행됩니다.";
     public const string WhisperFinalDropped = "Whisper 처리가 밀려 일부 발화를 건너뛰었습니다 — 더 작은 모델을 쓰거나 다른 프로그램의 부하를 줄이세요.";
+    public const string CohereInvalidEndpoint = "Cohere 원격 서버 주소가 올바르지 않습니다 — [설정]에서 ws:// 또는 wss:// 주소를 확인하세요.";
+    public const string CohereInitialConnectFailed = "Cohere 원격 서버에 연결하지 못했습니다 — 서버 주소와 네트워크를 확인한 뒤 다시 시작하세요.";
+    public const string CohereServerError = "Cohere 원격 서버 처리 중 오류가 발생했습니다 — 서버 상태를 확인한 뒤 다시 시작하세요.";
+    public const string CohereConnectionLost = "Cohere 원격 서버 연결이 끊어졌습니다 — 서버 상태를 확인한 뒤 통역을 중지 후 다시 시작하세요.";
 
     /// <summary>알릴 문구가 없는 상태(Stopped/Connecting, 그리고 특이 사항 없는 Running)는 null.</summary>
     public static string? ForStatus(EngineStatus status, string? providerMessage) => status switch
@@ -48,6 +53,11 @@ public static class EngineNoticeMapper
             WhisperSpeechProvider.MsgInitFailed => WhisperInitFailed,
             WhisperSpeechProvider.MsgInferenceFailed => WhisperInferenceFailed,
             CompareSpeechProvider.MsgBothFaulted => CompareBothFaulted,
+            CohereRemoteSpeechProvider.MsgInvalidEndpoint => CohereInvalidEndpoint,
+            CohereRemoteSpeechProvider.MsgInitialConnectFailed => CohereInitialConnectFailed,
+            CohereRemoteSpeechProvider.MsgServerError => CohereServerError,
+            CohereRemoteSpeechProvider.MsgSendFailed => CohereConnectionLost,
+            CohereRemoteSpeechProvider.MsgConnectionLost => CohereConnectionLost,
             _ => AudioNotices.EngineFaulted,
         },
         _ => null,

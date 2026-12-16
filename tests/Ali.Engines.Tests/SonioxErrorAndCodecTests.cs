@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Tli.Engines.Soniox;
+using Ali.Engines.Soniox;
 
-namespace Tli.Engines.Tests;
+namespace Ali.Engines.Tests;
 
 public sealed class SonioxErrorAndCodecTests
 {

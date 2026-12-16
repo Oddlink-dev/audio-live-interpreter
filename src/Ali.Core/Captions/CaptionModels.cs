@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 
-namespace Tli.Core.Captions;
+namespace Ali.Core.Captions;
 
 /// <summary>원문 인식 상태. Interrupted는 엔진 정지로 종결된 상태다(R10).</summary>
 public enum CaptionState { Partial, Final, Interrupted }
@@ -19,6 +19,8 @@ public sealed record CaptionSegment
     /// <summary>TranslationState가 Partial/Final일 때만 non-null.</summary>
     public string? TargetText { get; init; }
     public TranslationState TranslationState { get; init; } = TranslationState.NotProvided;
+    /// <summary>원문 언어 코드(예: "en", "ko"). 미지정·감지 전이면 null.</summary>
+    public string? SourceLanguage { get; init; }
     /// <summary>결과를 낸 엔진 이름(R5·R7).</summary>
     public string? EngineName { get; init; }
     /// <summary>AudioChunk.CapturedAt과 같은 세션 시계 기준(R5).</summary>
@@ -66,6 +68,7 @@ public sealed class CaptionRow : INotifyPropertyChanged
         SourceState = segment.SourceState;
         TargetText = segment.TargetText;
         TranslationState = segment.TranslationState;
+        SourceLanguage = segment.SourceLanguage;
         EngineName = segment.EngineName;
         AudioStart = segment.AudioStart;
         AudioEnd = segment.AudioEnd;
@@ -83,6 +86,7 @@ public sealed class CaptionRow : INotifyPropertyChanged
     public CaptionState SourceState { get; private set; }
     public string? TargetText { get; private set; }
     public TranslationState TranslationState { get; private set; }
+    public string? SourceLanguage { get; private set; }
     public string? EngineName { get; private set; }
     public TimeSpan? AudioStart { get; private set; }
     public TimeSpan? AudioEnd { get; private set; }
@@ -105,6 +109,7 @@ public sealed class CaptionRow : INotifyPropertyChanged
             && SourceState == segment.SourceState
             && TargetText == segment.TargetText
             && TranslationState == segment.TranslationState
+            && SourceLanguage == segment.SourceLanguage
             && EngineName == segment.EngineName
             && AudioStart == segment.AudioStart
             && AudioEnd == segment.AudioEnd)
@@ -129,6 +134,7 @@ public sealed class CaptionRow : INotifyPropertyChanged
             changed.Add(nameof(TranslationState));
             changed.Add(nameof(TranslationFinalizedAt));
         }
+        if (SourceLanguage != segment.SourceLanguage) { SourceLanguage = segment.SourceLanguage; changed.Add(nameof(SourceLanguage)); }
         if (EngineName != segment.EngineName) { EngineName = segment.EngineName; changed.Add(nameof(EngineName)); }
         if (AudioStart != segment.AudioStart) { AudioStart = segment.AudioStart; changed.Add(nameof(AudioStart)); }
         if (AudioEnd != segment.AudioEnd) { AudioEnd = segment.AudioEnd; changed.Add(nameof(AudioEnd)); }

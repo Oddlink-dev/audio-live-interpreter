@@ -1,10 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Tli.Core.Modes;
+using Ali.Core.Modes;
 
-namespace Tli.Core.Settings;
+namespace Ali.Core.Settings;
 
-public sealed record AppSettings     // 시크릿 필드 금지 — API 키는 Tli.Engines의 WindowsCredentialStore 전용(ADR 0001 #8)
+public sealed record AppSettings     // 시크릿 필드 금지 — API 키는 Ali.Engines의 WindowsCredentialStore 전용(ADR 0001 #8)
 {
     public string? CaptureDeviceId { get; init; }      // null = 시스템 기본 장치
     public string? RenderDeviceId { get; init; }
@@ -15,6 +15,8 @@ public sealed record AppSettings     // 시크릿 필드 금지 — API 키는 T
     public string SourceLanguageHint { get; init; } = "en";
     public string TargetLanguage { get; init; } = "ko";   // 번역 언어. 메인 창 오른쪽 헤더에서 바꾼다
     public string SonioxModel { get; init; } = "stt-rt-v6";
+    public string? MinutesFolderPath { get; init; }     // null = 내 문서\ALI\Minutes 기본 경로
+    public string RemoteServerUrl { get; init; } = SettingsInput.DefaultRemoteServerUrl;
 }
 
 public sealed class SettingsStore
@@ -26,6 +28,9 @@ public sealed class SettingsStore
     };
 
     public static string DefaultPath { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ALI", "settings.json");
+
+    public static string LegacyDefaultPath { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TLI", "settings.json");
 
     private readonly string _filePath;

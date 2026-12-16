@@ -1,4 +1,4 @@
-namespace Tli.Core.Modes;
+namespace Ali.Core.Modes;
 
 /// <summary>출력 모드. 자막만 / 스피커만 / 둘 다.</summary>
 public enum OutputMode { SpeakerOnly, CaptionOnly, Both }

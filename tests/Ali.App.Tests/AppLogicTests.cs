@@ -1,10 +1,10 @@
-using Tli.App.Audio;
-using Tli.Core.Engines;
-using Tli.Engines.Compare;
-using Tli.Engines.Soniox;
-using Tli.Engines.Whisper;
+using Ali.App.Audio;
+using Ali.Core.Engines;
+using Ali.Engines.Compare;
+using Ali.Engines.Soniox;
+using Ali.Engines.Whisper;
 
-namespace Tli.App.Tests;
+namespace Ali.App.Tests;
 
 public class AppLogicTests
 {

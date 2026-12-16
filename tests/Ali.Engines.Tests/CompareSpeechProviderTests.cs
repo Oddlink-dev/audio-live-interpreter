@@ -1,11 +1,12 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
-using Tli.Core.Settings;
-using Tli.Engines.Compare;
-using Tli.Engines.Secrets;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
+using Ali.Core.Settings;
+using Ali.Engines.Cohere;
+using Ali.Engines.Compare;
+using Ali.Engines.Secrets;
 
-namespace Tli.Engines.Tests;
+namespace Ali.Engines.Tests;
 
 public sealed class CompareSpeechProviderTests
 {
@@ -208,11 +209,12 @@ public sealed class CompareSpeechProviderTests
         Assert.True(byId["soniox"].IsSupported);
         Assert.True(byId["whisper"].IsSupported);
         Assert.True(byId["compare"].IsSupported);
-        Assert.False(byId["cohere"].IsSupported);
+        Assert.True(byId["cohere"].IsSupported);
 
         Assert.NotNull(catalog.Create("soniox"));
         Assert.NotNull(catalog.Create("whisper"));
         Assert.IsType<CompareSpeechProvider>(catalog.Create("compare"));
+        Assert.IsType<CohereRemoteSpeechProvider>(catalog.Create("cohere"));
     }
 
     [Theory]

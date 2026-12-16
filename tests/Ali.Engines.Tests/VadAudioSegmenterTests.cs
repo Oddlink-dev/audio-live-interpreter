@@ -1,7 +1,7 @@
-using Tli.Core.Audio;
-using Tli.Engines.Vad;
+using Ali.Core.Audio;
+using Ali.Engines.Vad;
 
-namespace Tli.Engines.Tests;
+namespace Ali.Engines.Tests;
 
 public sealed class VadAudioSegmenterTests
 {

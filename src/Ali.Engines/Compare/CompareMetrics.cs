@@ -1,7 +1,7 @@
-using Tli.Core.Captions;
-using Tli.Core.Engines;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
 
-namespace Tli.Engines.Compare;
+namespace Ali.Engines.Compare;
 
 public sealed record EngineMetricSnapshot(
     string EngineName,

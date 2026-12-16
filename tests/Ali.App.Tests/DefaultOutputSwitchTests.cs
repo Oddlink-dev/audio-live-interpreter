@@ -1,14 +1,15 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using Ali.App.Audio;
+using Ali.Core.Settings;
 using NAudio.CoreAudioApi;
-using Tli.App.Audio;
 
-namespace Tli.App.Tests;
+namespace Ali.App.Tests;
 
 /// <summary>기본 출력 전환·복원 로직. 가짜 시스템을 써서 실제 Windows 설정은 바꾸지 않는다.</summary>
 public class DefaultOutputSwitchTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "tli-output-switch-" + Guid.NewGuid());
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "ali-output-switch-" + Guid.NewGuid());
     private string StatePath => Path.Combine(_root, "audio-restore.json");
 
     public void Dispose()
@@ -187,7 +188,7 @@ public class DefaultOutputSwitchTests : IDisposable
     [Fact]
     public void InstanceLock_SecondAcquireFails_UntilTheFirstIsReleased()
     {
-        var name = @"Local\tli-test-" + Guid.NewGuid();
+        var name = @"Local\ali-test-" + Guid.NewGuid();
 
         using (var first = InstanceLock.TryAcquire(name))
         {
@@ -197,5 +198,90 @@ public class DefaultOutputSwitchTests : IDisposable
 
         using var again = InstanceLock.TryAcquire(name);
         Assert.NotNull(again);
+    }
+
+    [Fact]
+    public void Switch_AndPartialRestore_WriteStateAtomicallyWithoutTempFiles()
+    {
+        var system = new FakeSystem { MissingDeviceId = "speaker" };
+        var sut = new DefaultOutputSwitch(system, StatePath);
+
+        sut.Switch("cable");
+        Assert.True(File.Exists(StatePath));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+
+        Assert.True(sut.RestorePending());
+        Assert.True(File.Exists(StatePath));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+    }
+
+    [Fact]
+    public void RestorePending_WhenStateFileCorrupt_BacksUpToCorruptFileInsteadOfDeleting()
+    {
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(StatePath, "{ \"Console\": ");
+        var system = new FakeSystem();
+        var sut = new DefaultOutputSwitch(system, StatePath);
+
+        Assert.True(sut.RestorePending());
+        Assert.False(File.Exists(StatePath));
+        Assert.True(File.Exists(StatePath + ".corrupt"));
+        Assert.Equal("{ \"Console\": ", File.ReadAllText(StatePath + ".corrupt"));
+        Assert.Equal("speaker", system.Defaults[Role.Multimedia]);
+    }
+
+    [Fact]
+    public void InstanceLock_DualMutex_BlocksWhenEitherPrimaryOrLegacyHeld_AndReleasesOnPartialFailure()
+    {
+        Assert.Equal(@"Local\AutoLanguageInterpreter.SingleInstance", App.PrimaryMutexName);
+        Assert.Equal(@"Local\AudioLiveInterpreter.SingleInstance", App.LegacyMutexName);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var primary = $@"Local\ali-primary-test-{suffix}";
+        var legacy = $@"Local\ali-legacy-test-{suffix}";
+
+        using (var heldLegacy = InstanceLock.TryAcquire(legacy))
+        {
+            Assert.NotNull(heldLegacy);
+            Assert.Null(InstanceLock.TryAcquireAll(primary, legacy));
+            using var primaryCheck = InstanceLock.TryAcquire(primary);
+            Assert.NotNull(primaryCheck);   // 실패 시 먼저 잡은 primary 뮤텍스가 즉시 해제돼야 한다
+        }
+
+        using (var heldPrimary = InstanceLock.TryAcquire(primary))
+        {
+            Assert.NotNull(heldPrimary);
+            Assert.Null(InstanceLock.TryAcquireAll(primary, legacy));
+            using var legacyCheck = InstanceLock.TryAcquire(legacy);
+            Assert.NotNull(legacyCheck);
+        }
+
+        using (var dual = InstanceLock.TryAcquireAll(primary, legacy))
+        {
+            Assert.NotNull(dual);
+            Assert.Null(InstanceLock.TryAcquire(primary));
+            Assert.Null(InstanceLock.TryAcquire(legacy));
+        }
+
+        using var reacquired = InstanceLock.TryAcquireAll(primary, legacy);
+        Assert.NotNull(reacquired);
+    }
+
+    [Fact]
+    public void TrySaveSettings_DefersEmptySaveAfterMigrationFailure_UntilExplicitUserChange()
+    {
+        var settingsPath = Path.Combine(_root, "settings.json");
+        var store = new SettingsStore(settingsPath);
+        var defer = true;
+
+        Assert.False(MainWindow.TrySaveSettings(store, new AppSettings(), ref defer, explicitUserChange: false));
+        Assert.True(defer);
+        Assert.False(File.Exists(settingsPath));
+
+        var userSettings = new AppSettings { EngineId = "soniox", CaptionFontSize = 24 };
+        Assert.True(MainWindow.TrySaveSettings(store, userSettings, ref defer, explicitUserChange: true));
+        Assert.False(defer);
+        Assert.True(File.Exists(settingsPath));
+        Assert.Equal(userSettings, store.Load());
     }
 }

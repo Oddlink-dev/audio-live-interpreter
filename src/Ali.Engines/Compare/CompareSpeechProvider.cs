@@ -1,8 +1,8 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
 
-namespace Tli.Engines.Compare;
+namespace Ali.Engines.Compare;
 
 /// <summary>
 /// 동일 AudioChunk를 두 엔진에 격리된 큐로 팬아웃하는 비교 모드 합성 공급자(ISpeechProvider).

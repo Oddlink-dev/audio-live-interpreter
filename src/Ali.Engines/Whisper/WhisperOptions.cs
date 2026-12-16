@@ -1,9 +1,9 @@
 using System.Buffers.Binary;
 using System.Text;
-using Tli.Engines.Vad;
+using Ali.Engines.Vad;
 using Whisper.net;
 
-namespace Tli.Engines.Whisper;
+namespace Ali.Engines.Whisper;
 
 public sealed record WhisperOptions
 {

@@ -1,10 +1,10 @@
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
-using Tli.Engines.Translation;
-using Tli.Engines.Vad;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
+using Ali.Engines.Translation;
+using Ali.Engines.Vad;
 
-namespace Tli.Engines.Whisper;
+namespace Ali.Engines.Whisper;
 
 /// <summary>로컬 Whisper 어댑터(ISpeechProvider). VAD 구간 분할 + Final 우선 보존 작업 큐 + 선택적 번역기를 조합한다.</summary>
 public sealed class WhisperSpeechProvider : ISpeechProvider
@@ -26,6 +26,7 @@ public sealed class WhisperSpeechProvider : ISpeechProvider
     private readonly ITranslationProvider _translator;
     private readonly TimeProvider _timeProvider;
     private readonly string _idPrefix;
+    private readonly string? _sourceLanguage;
 
     private readonly object _sync = new();
     private readonly object _segmenterLock = new();
@@ -62,6 +63,7 @@ public sealed class WhisperSpeechProvider : ISpeechProvider
         _translator = translator ?? NullTranslationProvider.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _idPrefix = $"W{Interlocked.Increment(ref _instanceCount)}-";
+        _sourceLanguage = NormalizeSourceLanguage(_options.Language);
     }
 
     public string Name => "Whisper";
@@ -433,6 +435,7 @@ public sealed class WhisperSpeechProvider : ISpeechProvider
                         UpdatedAt = _timeProvider.GetUtcNow(),
                         TargetText = null,
                         TranslationState = initialTranslationState,
+                        SourceLanguage = _sourceLanguage,
                         EngineName = Name,
                         AudioStart = segment.StartedAt,
                         AudioEnd = segment.EndedAt
@@ -650,11 +653,23 @@ public sealed class WhisperSpeechProvider : ISpeechProvider
             UpdatedAt = _timeProvider.GetUtcNow(),
             TargetText = null,
             TranslationState = _translator.IsEnabled ? TranslationState.Interrupted : TranslationState.NotProvided,
+            SourceLanguage = _sourceLanguage,
             EngineName = Name,
             AudioStart = startedAt,
             AudioEnd = endedAt
         };
         SafeInvokeCaption(CaptionUpdate.Upsert(caption));
+    }
+
+    private static string? NormalizeSourceLanguage(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            return null;
+        }
+
+        string normalized = language.Trim().ToLowerInvariant();
+        return normalized == "auto" ? null : normalized;
     }
 
     private void SafeInvokeCaption(CaptionUpdate update)

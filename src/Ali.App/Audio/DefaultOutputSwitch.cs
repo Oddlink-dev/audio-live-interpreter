@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using NAudio.CoreAudioApi;
 
-namespace Tli.App.Audio;
+namespace Ali.App.Audio;
 
 /// <summary>Windows 기본 재생 장치 조회·변경 이음매(테스트가 실제 시스템 설정을 바꾸지 않도록).</summary>
 internal interface IDefaultOutput
@@ -100,7 +100,10 @@ internal sealed class DefaultOutputSwitch(IDefaultOutput system, string statePat
             }
         }
 
-        if (failed.Count == 0) File.Delete(statePath);
+        if (failed.Count == 0)
+        {
+            if (File.Exists(statePath)) File.Delete(statePath);
+        }
         else WriteState(failed);
         return true;
     }
@@ -114,14 +117,40 @@ internal sealed class DefaultOutputSwitch(IDefaultOutput system, string statePat
         }
         catch (JsonException)
         {
+            BackupCorruptState();
             return [];
+        }
+    }
+
+    private void BackupCorruptState()
+    {
+        try
+        {
+            if (File.Exists(statePath))
+            {
+                File.Move(statePath, $"{statePath}.corrupt", overwrite: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 손상 백업 실패가 복구 흐름을 막지 않게 한다.
         }
     }
 
     private void WriteState(Dictionary<string, string?> state)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
-        File.WriteAllText(statePath, JsonSerializer.Serialize(state));
+        var fullPath = Path.GetFullPath(statePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        var tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tempPath, JsonSerializer.Serialize(state));
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
     }
 }
 

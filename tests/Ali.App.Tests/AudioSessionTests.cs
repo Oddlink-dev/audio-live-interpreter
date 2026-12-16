@@ -1,13 +1,13 @@
 using System.Collections.Concurrent;
 using NAudio.Wave;
-using Tli.App.Audio;
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
-using Tli.Core.Modes;
-using Tli.Engines.Compare;
+using Ali.App.Audio;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
+using Ali.Core.Modes;
+using Ali.Engines.Compare;
 
-namespace Tli.App.Tests;
+namespace Ali.App.Tests;
 
 /// <summary>
 /// AudioSession의 엔진 경로를 가짜 공급자로 검증한다(하드웨어·네트워크 없음).

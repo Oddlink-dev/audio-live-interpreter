@@ -1,9 +1,9 @@
 using NAudio.Wave;
-using Tli.Core.Audio;
-using Tli.Core.Captions;
-using Tli.Core.Engines;
+using Ali.Core.Audio;
+using Ali.Core.Captions;
+using Ali.Core.Engines;
 
-namespace Tli.Core.Tests;
+namespace Ali.Core.Tests;
 
 public class EngineTests
 {
@@ -291,6 +291,48 @@ public class EngineTests
         Assert.False(catalog.All[0].IsSupported);
         Assert.Throws<NotSupportedException>(() => catalog.Create("first"));
         Assert.Throws<ArgumentException>(() => catalog.Register(new EngineOption("bad", "잘못됨", true), null));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("   ", true)]
+    [InlineData("ws://100.92.119.24:8790/ws/transcribe", true)]
+    [InlineData("wss://nano.internal:8443/ws/transcribe", true)]
+    [InlineData("http://100.92.119.24:8790/ws/transcribe", false)]
+    [InlineData("https://nano.internal/ws/transcribe", false)]
+    [InlineData("ws://", false)]
+    [InlineData("ws:///ws/transcribe", false)]
+    [InlineData("not-a-url", false)]
+    public void Preflight_Cohere_ValidatesRemoteServerUrl(string? url, bool expectedCanStart)
+    {
+        var result = EnginePreflight.Evaluate(
+            EngineIds.Cohere,
+            () => throw new InvalidOperationException("Soniox 키 확인이 호출되면 안 됨"),
+            null,
+            _ => throw new InvalidOperationException("Whisper 파일 확인이 호출되면 안 됨"),
+            url);
+
+        Assert.Equal(expectedCanStart, result.CanStart);
+        if (expectedCanStart)
+        {
+            Assert.Empty(result.Notices);
+        }
+        else
+        {
+            Assert.Equal([EnginePreflight.InvalidRemoteServerUrl], result.Notices);
+        }
+    }
+
+    [Fact]
+    public void Transmission_Cohere_IsPrivateRemoteServer_AndDoesNotSendExternally()
+    {
+        Assert.Equal("cohere", EngineIds.Cohere);
+        Assert.False(EngineTransmission.SendsExternally(EngineIds.Cohere));
+        Assert.Equal("전송: 원격 서버 (사설)", EngineTransmission.StatusText(EngineIds.Cohere));
+        Assert.Equal("전송: 대기 (원격 서버)", EngineTransmission.StatusText(null, EngineIds.Cohere, running: false));
+        Assert.Equal("전송: 원격 서버 (사설)", EngineTransmission.StatusText(EngineIds.Cohere, EngineIds.Cohere, running: true));
+        Assert.Equal("외부 전송: 없음", EngineTransmission.StatusText(null, EngineIds.Cohere, running: true));
     }
 
     private static CaptionUpdate Upsert(string id, string text, CaptionState state = CaptionState.Partial) =>

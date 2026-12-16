@@ -1,6 +1,6 @@
-using Tli.Core.Audio;
+using Ali.Core.Audio;
 
-namespace Tli.Engines.Vad;
+namespace Ali.Engines.Vad;
 
 public enum AudioSegmentKind { Partial, Final }
 
