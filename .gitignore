@@ -19,3 +19,17 @@ docs/
 
 # 릴리스 압축 파일 보관 폴더(용량이 커서 저장소에는 올리지 않는다)
 release/
+
+# Rust / Tauri
+target/
+src-tauri/target/
+*.rs.bk
+
+# Frontend (Node / Vite)
+node_modules/
+ui/node_modules/
+ui/dist/
+ui/.vite/
+
+# 개발 중 루트 실행 시 생성되는 로컬 회의록 폴더
+meeting/

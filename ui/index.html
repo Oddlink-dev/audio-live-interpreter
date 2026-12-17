@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Auto Language Interpreter (ALI)</title>
+    <script>
+      if (new URLSearchParams(window.location.search).get("view") === "bar") {
+        document.documentElement.dataset.view = "bar";
+      } else {
+        document.documentElement.dataset.view = "main";
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
