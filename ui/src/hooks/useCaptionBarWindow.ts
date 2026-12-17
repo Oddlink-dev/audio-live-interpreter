@@ -6,7 +6,7 @@ import {
 } from "../types/ali";
 
 export function useCaptionBarWindow() {
-  const [windowMode, setWindowMode] = useState<"main" | "caption-bar">(() =>
+  const [windowMode, setWindowMode] = useState<"main" | "caption-bar" | "glossary">(() =>
     tauriClient.getWindowMode(),
   );
   const resizeTimerRef = useRef<number | null>(null);
@@ -16,7 +16,8 @@ export function useCaptionBarWindow() {
     const syncMode = () => {
       const next = tauriClient.getWindowMode();
       setWindowMode(next);
-      document.documentElement.dataset.view = next === "caption-bar" ? "bar" : "main";
+      document.documentElement.dataset.view =
+        next === "caption-bar" ? "bar" : next;
     };
     syncMode();
     window.addEventListener("popstate", syncMode);
@@ -25,7 +26,7 @@ export function useCaptionBarWindow() {
 
   useEffect(() => {
     document.documentElement.dataset.view =
-      windowMode === "caption-bar" ? "bar" : "main";
+      windowMode === "caption-bar" ? "bar" : windowMode;
   }, [windowMode]);
 
   useEffect(() => {

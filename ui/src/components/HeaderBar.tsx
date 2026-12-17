@@ -1,4 +1,5 @@
 import {
+  BookMarked,
   FileSpreadsheet,
   FolderOpen,
   Maximize2,
@@ -29,6 +30,7 @@ export interface HeaderBarProps {
   engines: EngineOptionDto[];
   outputMode: OutputMode;
   captionFontSize: number;
+  glossaryCount?: number;
   onToggleStartStop: () => void;
   onChangeEngine: (engineId: EngineId) => void;
   onChangeOutputMode: (mode: OutputMode) => void;
@@ -38,6 +40,7 @@ export interface HeaderBarProps {
   onExportExcel: () => void;
   onOpenMeetingFolder: () => void;
   onEnterCaptionBar: () => void;
+  onOpenGlossary?: () => void;
   onOpenSettings: () => void;
   onToggleFullscreen: () => void;
 }
@@ -57,6 +60,7 @@ export function HeaderBar({
   engines,
   outputMode,
   captionFontSize,
+  glossaryCount = 0,
   onToggleStartStop,
   onChangeEngine,
   onChangeOutputMode,
@@ -66,6 +70,7 @@ export function HeaderBar({
   onExportExcel,
   onOpenMeetingFolder,
   onEnterCaptionBar,
+  onOpenGlossary,
   onOpenSettings,
   onToggleFullscreen,
 }: HeaderBarProps) {
@@ -239,6 +244,23 @@ export function HeaderBar({
               <span>폴더</span>
             </button>
           </div>
+
+          {onOpenGlossary && (
+            <button
+              type="button"
+              onClick={onOpenGlossary}
+              title="실시간 오인식 교정 및 고유명사 용어사전 열기"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-400/15 bg-[#161F30] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+            >
+              <BookMarked className="h-3.5 w-3.5 text-cyan-300" />
+              <span>용어사전</span>
+              {glossaryCount > 0 && (
+                <span className="rounded-full bg-cyan-500/20 px-1.5 py-0.2 text-[10px] font-semibold text-cyan-200 tabular-nums">
+                  {glossaryCount}
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

@@ -1,5 +1,6 @@
 import { memo, useRef, type RefObject } from "react";
 import { BookOpenCheck, Headphones } from "lucide-react";
+import { EditableCaptionText } from "./EditableCaptionText";
 import {
   SOURCE_LANGUAGE_OPTIONS,
   TARGET_LANGUAGE_OPTIONS,
@@ -19,6 +20,7 @@ export interface TranscriptPaneProps {
   showLatestButton: boolean;
   onJumpToLatest: () => void;
   onChangeLanguages: (sourceHint: string, target: string) => void;
+  onQuickGlossaryAdd?: (wrong: string, correct: string) => Promise<void> | void;
 }
 
 function sourceStateBadge(state: CaptionState) {
@@ -84,16 +86,19 @@ function translationStateBadge(state: TranslationState) {
 interface TranscriptRowProps {
   row: CaptionRowDto;
   fontSize: number;
+  onQuickGlossaryAdd?: (wrong: string, correct: string) => Promise<void> | void;
 }
 
 const TranscriptRowItem = memo(function TranscriptRowItem({
   row,
   fontSize,
+  onQuickGlossaryAdd,
 }: TranscriptRowProps) {
   const isSourcePartial = row.sourceState === "Partial";
   const isTargetPartial =
     row.translationState === "Partial" || row.translationState === "Pending";
 
+  const hasTargetText = Boolean(row.targetText?.trim());
   const targetDisplay =
     row.translationState === "Pending"
       ? row.targetText?.trim() || "번역 중..."
@@ -129,7 +134,10 @@ const TranscriptRowItem = memo(function TranscriptRowItem({
                 : "text-[#F1F5F9]"
           }`}
         >
-          {row.sourceText}
+          <EditableCaptionText
+            text={row.sourceText}
+            onCommitWord={onQuickGlossaryAdd}
+          />
         </p>
       </div>
 
@@ -154,7 +162,11 @@ const TranscriptRowItem = memo(function TranscriptRowItem({
                   : "text-[#FDE047]"
           }`}
         >
-          {targetDisplay}
+          <EditableCaptionText
+            text={targetDisplay}
+            disabled={!hasTargetText}
+            onCommitWord={onQuickGlossaryAdd}
+          />
         </p>
       </div>
     </article>
@@ -172,6 +184,7 @@ export function TranscriptPane({
   showLatestButton,
   onJumpToLatest,
   onChangeLanguages,
+  onQuickGlossaryAdd,
 }: TranscriptPaneProps) {
   const localViewportRef = useRef<HTMLDivElement | null>(null);
   const effectiveViewportRef = viewportRef ?? localViewportRef;
@@ -289,6 +302,7 @@ export function TranscriptPane({
                   key={row.sentenceId}
                   row={row}
                   fontSize={captionFontSize}
+                  onQuickGlossaryAdd={onQuickGlossaryAdd}
                 />
               ))}
             </div>

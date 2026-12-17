@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   AlertCircle,
+  BookMarked,
   GripVertical,
   Maximize2,
   Pin,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { tauriClient } from "../api/tauriClient";
 import { useAutoFollow } from "../hooks/useAutoFollow";
+import { EditableCaptionText } from "./EditableCaptionText";
 import {
   CAPTION_BAR_FONT_MAX,
   CAPTION_BAR_FONT_MIN,
@@ -38,21 +40,26 @@ export interface CaptionBarViewProps {
   onChangeLanguages: (sourceHint: string, target: string) => void;
   onSettingsUpdated?: (next: SettingsDto) => void;
   onStartNorthResize?: () => void;
+  onOpenGlossary?: () => void;
+  onQuickGlossaryAdd?: (wrong: string, correct: string) => Promise<void> | void;
 }
 
 interface BarCaptionItemProps {
   row: CaptionRowDto;
   fontSize: number;
+  onQuickGlossaryAdd?: (wrong: string, correct: string) => Promise<void> | void;
 }
 
 const BarCaptionItem = memo(function BarCaptionItem({
   row,
   fontSize,
+  onQuickGlossaryAdd,
 }: BarCaptionItemProps) {
   const isSourcePartial = row.sourceState === "Partial";
   const isTargetPartial =
     row.translationState === "Partial" || row.translationState === "Pending";
 
+  const hasTargetText = Boolean(row.targetText?.trim());
   const targetDisplay =
     row.translationState === "Pending"
       ? row.targetText?.trim() || "번역 중..."
@@ -71,7 +78,10 @@ const BarCaptionItem = memo(function BarCaptionItem({
           isSourcePartial ? "italic opacity-80" : ""
         }`}
       >
-        {row.sourceText}
+        <EditableCaptionText
+          text={row.sourceText}
+          onCommitWord={onQuickGlossaryAdd}
+        />
       </p>
       {targetDisplay && (
         <p
@@ -80,7 +90,11 @@ const BarCaptionItem = memo(function BarCaptionItem({
             isTargetPartial ? "italic opacity-85" : ""
           }`}
         >
-          {targetDisplay}
+          <EditableCaptionText
+            text={targetDisplay}
+            disabled={!hasTargetText}
+            onCommitWord={onQuickGlossaryAdd}
+          />
         </p>
       )}
     </div>
@@ -99,6 +113,8 @@ export function CaptionBarView({
   onChangeLanguages,
   onSettingsUpdated,
   onStartNorthResize,
+  onOpenGlossary,
+  onQuickGlossaryAdd,
 }: CaptionBarViewProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -185,6 +201,17 @@ export function CaptionBarView({
   const handleExitBar = async () => {
     await tauriClient.exitCaptionBar();
   };
+
+  const handleOpenGlossary = async () => {
+    if (onOpenGlossary) {
+      onOpenGlossary();
+      return;
+    }
+    await tauriClient.openGlossaryWindow();
+  };
+
+  const glossaryCount =
+    settings.glossaryEntries.length + settings.glossaryHints.length;
 
   const handleNorthPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || northDragRef.current !== null) return;
@@ -388,7 +415,7 @@ export function CaptionBarView({
               className="ali-scroll h-full w-full overflow-y-auto px-2 outline-none"
               style={{ scrollBehavior: "auto" }}
             >
-              <div ref={contentRef} className="flex flex-col gap-1 py-0.5">
+              <div ref={contentRef} className="flex flex-col gap-1 py-0.5 select-text">
                 {rows.length === 0 ? (
                   <p
                     style={{
@@ -404,6 +431,7 @@ export function CaptionBarView({
                       key={row.sentenceId}
                       row={row}
                       fontSize={settings.captionBarFontSize}
+                      onQuickGlossaryAdd={onQuickGlossaryAdd}
                     />
                   ))
                 )}
@@ -526,6 +554,22 @@ export function CaptionBarView({
                 A+
               </button>
             </div>
+
+            <button
+              type="button"
+              aria-label="용어사전"
+              onClick={() => void handleOpenGlossary()}
+              title="실시간 단어 교정 용어사전 열기"
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-2 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+            >
+              <BookMarked className="h-3 w-3" />
+              <span>용어사전</span>
+              {glossaryCount > 0 && (
+                <span className="rounded-full bg-cyan-400/25 px-1 text-[10px] tabular-nums">
+                  {glossaryCount}
+                </span>
+              )}
+            </button>
 
             <button
               type="button"

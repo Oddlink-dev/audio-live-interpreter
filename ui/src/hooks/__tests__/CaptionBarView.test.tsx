@@ -298,6 +298,11 @@ describe("CaptionBarView", () => {
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("exit_caption_bar");
     });
+
+    fireEvent.click(screen.getByRole("button", { name: "용어사전" }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("open_glossary_window");
+    });
   });
 
   it("resizes caption bar height smoothly by dragging the top handle upward and commits on pointerup", async () => {

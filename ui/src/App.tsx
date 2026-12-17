@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { subscribeAliEvents, tauriClient } from "./api/tauriClient";
 import { AudioRoutingPrompt } from "./components/AudioRoutingPrompt";
 import { CaptionBarView } from "./components/CaptionBarView";
+import { GlossaryWindow } from "./components/GlossaryWindow";
 import { HeaderBar } from "./components/HeaderBar";
 import { OverwriteConfirmModal } from "./components/OverwriteConfirmModal";
 import { SettingsModal } from "./components/SettingsModal";
@@ -11,6 +12,8 @@ import { useAutoFollow } from "./hooks/useAutoFollow";
 import { useCaptionBarWindow } from "./hooks/useCaptionBarWindow";
 import {
   DEFAULT_SETTINGS,
+  MAX_GLOSSARY_ITEMS,
+  MAX_GLOSSARY_TEXT_LEN,
   type AudioDevicesDto,
   type CablePromptDto,
   type CaptionRowDto,
@@ -97,6 +100,9 @@ export function App() {
   });
 
   const lastRevisionRef = useRef<number>(0);
+  const settingsRef = useRef<SettingsDto>(settings);
+  settingsRef.current = settings;
+  const glossaryQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const applyBootstrap = useCallback(async () => {
     const boot = await tauriClient.getBootstrapState();
@@ -126,53 +132,64 @@ export function App() {
     let unlisten: (() => void) | undefined;
     let active = true;
 
-    void subscribeAliEvents({
-      onCaptionUpsert: (payload) => {
-        if (payload.revision < lastRevisionRef.current) return;
-        lastRevisionRef.current = payload.revision;
-        setRevision(payload.revision);
-        setRows((prev) => mergeUpsertedRows(prev, payload.rows));
-      },
-      onCaptionReset: (payload) => {
-        lastRevisionRef.current = payload.revision;
-        setRevision(payload.revision);
-        setRows(payload.rows);
-        setIsViewingLoadedMinutes(payload.isViewingLoadedMinutes);
-        if (payload.isViewingLoadedMinutes) {
-          pauseMainFollow(true);
-        } else {
-          resumeMainFollow();
-        }
-      },
-      onTelemetry: (payload) => {
-        setTelemetry(payload);
-        setIsRunning(payload.running);
-        if (payload.transmitStatusText) {
-          setTransmitStatusText(payload.transmitStatusText);
-        }
-      },
-      onNotice: (payload) => {
-        if (payload.message) {
-          setNotice(payload.message);
-        }
-      },
-      onDevicesChanged: (payload) => {
-        setDevices(payload);
-      },
-      onSettingsUpdated: (payload) => {
-        setSettings(payload.settings);
-        setResolvedMinutesDir(payload.resolvedMinutesDir);
-        setTransmitStatusText(payload.transmitStatusText);
-      },
-      onSecretsUpdated: (payload) => {
-        setSecrets(payload);
-      },
-      onCaptionBarMode: (payload) => {
-        if (payload.active) {
-          resumeMainFollow();
-        }
-      },
-    }).then((fn) => {
+    void subscribeAliEvents(
+      windowMode === "glossary"
+        ? {
+            onSettingsUpdated: (payload) => {
+              setSettings(payload.settings);
+              setResolvedMinutesDir(payload.resolvedMinutesDir);
+              setTransmitStatusText(payload.transmitStatusText);
+            },
+          }
+        : {
+            onCaptionUpsert: (payload) => {
+              if (payload.revision < lastRevisionRef.current) return;
+              lastRevisionRef.current = payload.revision;
+              setRevision(payload.revision);
+              setRows((prev) => mergeUpsertedRows(prev, payload.rows));
+            },
+            onCaptionReset: (payload) => {
+              if (payload.revision < lastRevisionRef.current) return;
+              lastRevisionRef.current = payload.revision;
+              setRevision(payload.revision);
+              setRows(payload.rows);
+              setIsViewingLoadedMinutes(payload.isViewingLoadedMinutes);
+              if (payload.isViewingLoadedMinutes) {
+                pauseMainFollow(true);
+              } else {
+                resumeMainFollow();
+              }
+            },
+            onTelemetry: (payload) => {
+              setTelemetry(payload);
+              setIsRunning(payload.running);
+              if (payload.transmitStatusText) {
+                setTransmitStatusText(payload.transmitStatusText);
+              }
+            },
+            onNotice: (payload) => {
+              if (payload.message) {
+                setNotice(payload.message);
+              }
+            },
+            onDevicesChanged: (payload) => {
+              setDevices(payload);
+            },
+            onSettingsUpdated: (payload) => {
+              setSettings(payload.settings);
+              setResolvedMinutesDir(payload.resolvedMinutesDir);
+              setTransmitStatusText(payload.transmitStatusText);
+            },
+            onSecretsUpdated: (payload) => {
+              setSecrets(payload);
+            },
+            onCaptionBarMode: (payload) => {
+              if (payload.active) {
+                resumeMainFollow();
+              }
+            },
+          },
+    ).then((fn) => {
       if (active) {
         unlisten = fn;
       } else {
@@ -184,11 +201,15 @@ export function App() {
       active = false;
       unlisten?.();
     };
-  }, [applyBootstrap, pauseMainFollow, resumeMainFollow]);
+  }, [applyBootstrap, pauseMainFollow, resumeMainFollow, windowMode]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && windowMode === "caption-bar") {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === "INPUT" || activeTag === "TEXTAREA") {
+          return;
+        }
         event.preventDefault();
         void exitCaptionBar();
         return;
@@ -324,6 +345,77 @@ export function App() {
     if (res.notice) setNotice(res.notice);
   };
 
+  const handleOpenGlossary = async () => {
+    const res = await tauriClient.openGlossaryWindow();
+    if (res.notice) setNotice(res.notice);
+  };
+
+  const handleQuickGlossaryAdd = useCallback(
+    (rawWrong: string, rawCorrect: string): Promise<void> => {
+      const wrong = rawWrong.trim().slice(0, MAX_GLOSSARY_TEXT_LEN);
+      const correct = rawCorrect.trim().slice(0, MAX_GLOSSARY_TEXT_LEN);
+      if (!wrong || !correct || wrong === correct) {
+        return Promise.resolve();
+      }
+
+      const task = glossaryQueueRef.current.then(async () => {
+        const currentSettings = settingsRef.current;
+        const key = wrong.toLowerCase();
+        const filtered = currentSettings.glossaryEntries.filter(
+          (item) => item.wrong.toLowerCase() !== key,
+        );
+        if (filtered.length >= MAX_GLOSSARY_ITEMS) {
+          setNotice(
+            `교정 규칙은 최대 ${MAX_GLOSSARY_ITEMS}개까지 등록할 수 있습니다. 용어사전에서 기존 항목을 삭제한 뒤 추가하세요.`,
+          );
+          return;
+        }
+
+        const nextEntries = [{ wrong, correct }, ...filtered];
+        const saveRes = await tauriClient.updateSettings({
+          glossaryEntries: nextEntries,
+        });
+        if (!saveRes.ok) {
+          setNotice(saveRes.notice ?? "용어사전에 규칙을 저장하지 못했습니다.");
+          return;
+        }
+        const applied: SettingsDto = saveRes.settings ?? {
+          ...currentSettings,
+          glossaryEntries: nextEntries,
+        };
+        settingsRef.current = applied;
+        setSettings(applied);
+
+        const applyRes = await tauriClient.applyGlossaryToCurrentCaptions();
+        if (applyRes.ok && applyRes.notice) {
+          setNotice(`용어사전 등록: "${wrong}" → "${correct}" · ${applyRes.notice}`);
+        } else if (applyRes.ok) {
+          setNotice(`용어사전 등록: "${wrong}" → "${correct}"`);
+        } else {
+          setNotice(
+            `용어사전 등록됨: "${wrong}" → "${correct}" (향후 자막부터 적용)`,
+          );
+        }
+      });
+
+      glossaryQueueRef.current = task.catch(() => undefined);
+      return task;
+    },
+    [],
+  );
+
+  const glossaryCount =
+    settings.glossaryEntries.length + settings.glossaryHints.length;
+
+  if (windowMode === "glossary") {
+    return (
+      <GlossaryWindow
+        settings={settings}
+        onSettingsUpdated={(next) => setSettings(next)}
+      />
+    );
+  }
+
   if (windowMode === "caption-bar") {
     return (
       <CaptionBarView
@@ -337,6 +429,8 @@ export function App() {
         onToggleStartStop={() => void handleToggleStartStop()}
         onChangeLanguages={(src, tgt) => void handleChangeLanguages(src, tgt)}
         onSettingsUpdated={(next) => setSettings(next)}
+        onOpenGlossary={() => void handleOpenGlossary()}
+        onQuickGlossaryAdd={handleQuickGlossaryAdd}
       />
     );
   }
@@ -352,6 +446,7 @@ export function App() {
         engines={engines}
         outputMode={settings.outputMode}
         captionFontSize={settings.captionFontSize}
+        glossaryCount={glossaryCount}
         onToggleStartStop={() => void handleToggleStartStop()}
         onChangeEngine={(id) => void handleChangeEngine(id)}
         onChangeOutputMode={(mode) => void handleChangeOutputMode(mode)}
@@ -361,6 +456,7 @@ export function App() {
         onExportExcel={() => void handleExportExcel()}
         onOpenMeetingFolder={() => void handleOpenMeetingFolder()}
         onEnterCaptionBar={() => void handleEnterCaptionBar()}
+        onOpenGlossary={() => void handleOpenGlossary()}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onToggleFullscreen={() => void handleToggleFullscreen()}
       />
@@ -376,6 +472,7 @@ export function App() {
         showLatestButton={showMainLatestButton}
         onJumpToLatest={jumpMainToLatest}
         onChangeLanguages={(src, tgt) => void handleChangeLanguages(src, tgt)}
+        onQuickGlossaryAdd={handleQuickGlossaryAdd}
       />
 
       <StatusFooter

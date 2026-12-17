@@ -14,6 +14,11 @@ export type EngineStatus =
   | "Reconnecting"
   | "Faulted";
 
+export interface GlossaryEntry {
+  wrong: string;
+  correct: string;
+}
+
 export interface SettingsDto {
   captureDeviceId: string | null;
   renderDeviceId: string | null;
@@ -29,6 +34,8 @@ export interface SettingsDto {
   minutesFolderPath: string | null;
   autoRecord: boolean;
   remoteServerUrl: string;
+  glossaryEntries: GlossaryEntry[];
+  glossaryHints: string[];
 }
 
 export interface SettingsPatchDto {
@@ -46,6 +53,8 @@ export interface SettingsPatchDto {
   minutesFolderPath?: string | null;
   autoRecord?: boolean;
   remoteServerUrl?: string;
+  glossaryEntries?: GlossaryEntry[];
+  glossaryHints?: string[];
 }
 
 export interface EngineOptionDto {
@@ -196,6 +205,9 @@ export const CAPTION_BAR_FONT_MIN = 12;
 export const CAPTION_BAR_FONT_MAX = 40;
 export const CAPTION_BAR_FONT_STEP = 2;
 
+export const MAX_GLOSSARY_ITEMS = 200;
+export const MAX_GLOSSARY_TEXT_LEN = 120;
+
 export function clampRange(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, Math.round(value)));
@@ -228,4 +240,6 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   minutesFolderPath: null,
   autoRecord: true,
   remoteServerUrl: "ws://100.92.119.24:8790/ws/transcribe",
+  glossaryEntries: [],
+  glossaryHints: [],
 };

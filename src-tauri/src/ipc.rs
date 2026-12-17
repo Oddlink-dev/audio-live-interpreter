@@ -1,5 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::glossary::GlossaryEntry;
+
 /// 출력 모드: 스피커만 / 자막만(기본, 하울링 방지) / 둘 다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum OutputMode {
@@ -65,6 +67,8 @@ pub struct SettingsDto {
     pub minutes_folder_path: Option<String>,
     pub auto_record: bool,
     pub remote_server_url: String,
+    pub glossary_entries: Vec<GlossaryEntry>,
+    pub glossary_hints: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -87,6 +91,8 @@ pub struct SettingsPatchDto {
     pub minutes_folder_path: Option<Option<String>>,
     pub auto_record: Option<bool>,
     pub remote_server_url: Option<String>,
+    pub glossary_entries: Option<Vec<GlossaryEntry>>,
+    pub glossary_hints: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

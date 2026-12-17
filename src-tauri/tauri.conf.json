@@ -39,6 +39,20 @@
         "visible": false,
         "skipTaskbar": false,
         "url": "index.html?view=bar"
+      },
+      {
+        "label": "glossary",
+        "title": "ALI 용어사전",
+        "width": 560,
+        "height": 620,
+        "minWidth": 420,
+        "minHeight": 420,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "skipTaskbar": false,
+        "url": "index.html?view=glossary"
       }
     ],
     "security": {

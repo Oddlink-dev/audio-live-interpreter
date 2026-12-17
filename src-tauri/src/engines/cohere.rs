@@ -21,6 +21,7 @@ use url::Url;
 use crate::audio::AudioChunk;
 use crate::captions::{CaptionSegment, CaptionUpdate};
 use crate::engines::{BoxFuture, CancelToken, EngineEvent, SpeechProvider};
+use crate::glossary::GlossaryEntry;
 use crate::ipc::{CaptionState, EngineStatus, TranslationState};
 use crate::secrets::{SecretStore, KEY_REMOTE_SERVER_TOKEN};
 use crate::validation::{is_allowed_websocket_uri, is_valid_remote_token};
@@ -54,6 +55,8 @@ pub struct CohereRemoteOptions {
     pub endpoint: String,
     pub source_language_hint: String,
     pub target_language: String,
+    pub glossary_replacements: Vec<GlossaryEntry>,
+    pub glossary_terms: Vec<String>,
     pub connect_timeout: Duration,
     pub flush_timeout: Duration,
     pub ping_interval: Duration,
@@ -75,6 +78,8 @@ impl CohereRemoteOptions {
             } else {
                 tgt.to_string()
             },
+            glossary_replacements: Vec::new(),
+            glossary_terms: Vec::new(),
             connect_timeout: Duration::from_secs(10),
             flush_timeout: Duration::from_secs(5),
             ping_interval: PING_INTERVAL,
@@ -96,6 +101,15 @@ pub struct CohereServerMessage {
 }
 
 pub fn build_config_json(source_language: &str, target_language: &str) -> String {
+    build_config_json_with_glossary(source_language, target_language, &[], &[])
+}
+
+pub fn build_config_json_with_glossary(
+    source_language: &str,
+    target_language: &str,
+    glossary_replacements: &[GlossaryEntry],
+    glossary_terms: &[String],
+) -> String {
     let src = if source_language.trim().is_empty() {
         "auto"
     } else {
@@ -106,10 +120,24 @@ pub fn build_config_json(source_language: &str, target_language: &str) -> String
     } else {
         target_language.trim()
     };
+    let mut obj = serde_json::Map::new();
+    obj.insert("type".into(), json!("config"));
+    obj.insert("source_language".into(), json!(src));
+    obj.insert("target_language".into(), json!(tgt));
+    if !glossary_replacements.is_empty() {
+        obj.insert("glossary_replacements".into(), json!(glossary_replacements));
+    }
+    if !glossary_terms.is_empty() {
+        obj.insert("glossary_terms".into(), json!(glossary_terms));
+    }
+    Value::Object(obj).to_string()
+}
+
+pub fn build_glossary_json(replacements: &[GlossaryEntry], terms: &[String]) -> String {
     json!({
-        "type": "config",
-        "source_language": src,
-        "target_language": tgt
+        "type": "glossary",
+        "replacements": replacements,
+        "terms": terms,
     })
     .to_string()
 }
@@ -338,7 +366,12 @@ impl SpeechProvider for CohereRemoteSpeechProvider {
             };
 
             let (mut write, mut read) = ws_stream.split();
-            let config_json = build_config_json(&options.source_language_hint, &options.target_language);
+            let config_json = build_config_json_with_glossary(
+                &options.source_language_hint,
+                &options.target_language,
+                &options.glossary_replacements,
+                &options.glossary_terms,
+            );
             if write
                 .send(Message::Text(config_json.into()))
                 .await
@@ -651,6 +684,38 @@ impl SpeechProvider for CohereRemoteSpeechProvider {
             }
         })
     }
+
+    fn update_glossary(
+        &self,
+        entries: Vec<GlossaryEntry>,
+        terms: Vec<String>,
+    ) -> BoxFuture<'_, ()> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            let sink = {
+                let Ok(guard) = inner.lock() else {
+                    return;
+                };
+                if guard.stopping || guard.status != EngineStatus::Running {
+                    return;
+                }
+                guard.sink.clone()
+            };
+            if let Some(sink_arc) = sink {
+                let payload = build_glossary_json(&entries, &terms);
+                let mut s = sink_arc.lock().await;
+                if let Err(err) = s.send(Message::Text(payload.into())).await {
+                    tracing::warn!(error = %err, "cohere ws glossary update send failed");
+                } else {
+                    tracing::info!(
+                        replacements = entries.len(),
+                        terms = terms.len(),
+                        "cohere ws glossary updated"
+                    );
+                }
+            }
+        })
+    }
 }
 
 fn process_cohere_caption(
@@ -816,6 +881,35 @@ mod tests {
         let cfg = cohere_ws_config();
         assert_eq!(cfg.max_message_size, Some(1024 * 1024));
         assert_eq!(cfg.max_frame_size, Some(1024 * 1024));
+    }
+
+    #[test]
+    fn cohere_glossary_config_and_live_update_json_match_server_contract() {
+        let entries = vec![GlossaryEntry {
+            wrong: "실팩스".to_string(),
+            correct: "Silfex".to_string(),
+        }];
+        let terms = vec!["Silfex".to_string(), "CVD".to_string()];
+
+        let cfg_empty: Value =
+            serde_json::from_str(&build_config_json_with_glossary("en", "ko", &[], &[])).unwrap();
+        assert_eq!(cfg_empty["type"], "config");
+        assert!(cfg_empty.get("glossary_replacements").is_none());
+        assert!(cfg_empty.get("glossary_terms").is_none());
+
+        let cfg_with: Value =
+            serde_json::from_str(&build_config_json_with_glossary("en", "ko", &entries, &terms))
+                .unwrap();
+        assert_eq!(cfg_with["type"], "config");
+        assert_eq!(cfg_with["glossary_replacements"][0]["wrong"], "실팩스");
+        assert_eq!(cfg_with["glossary_replacements"][0]["correct"], "Silfex");
+        assert_eq!(cfg_with["glossary_terms"], json!(["Silfex", "CVD"]));
+
+        let live: Value = serde_json::from_str(&build_glossary_json(&entries, &terms)).unwrap();
+        assert_eq!(live["type"], "glossary");
+        assert_eq!(live["replacements"][0]["wrong"], "실팩스");
+        assert_eq!(live["replacements"][0]["correct"], "Silfex");
+        assert_eq!(live["terms"], json!(["Silfex", "CVD"]));
     }
 
     #[tokio::test]

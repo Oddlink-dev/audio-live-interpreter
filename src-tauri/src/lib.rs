@@ -2,6 +2,7 @@ pub mod audio;
 pub mod captions;
 pub mod commands;
 pub mod engines;
+pub mod glossary;
 pub mod ipc;
 pub mod logging;
 pub mod minutes;
@@ -10,7 +11,7 @@ pub mod settings;
 pub mod validation;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tauri::{Emitter, Manager, WindowEvent};
@@ -21,6 +22,7 @@ use crate::audio::session::{AudioSession, SessionEvent};
 use crate::audio::wasapi_io::ComAudioWorker;
 use crate::captions::{CaptionApplyOutcome, CaptionRow, CaptionStore};
 use crate::engines::BoxFuture;
+use crate::glossary::GlossaryReplacer;
 use crate::ipc::{
     CaptionResetEventDto, CaptionRowDto, CaptionUpsertEventDto, SessionNoticeEventDto,
 };
@@ -97,6 +99,7 @@ pub struct SettingsRuntime {
 pub struct AppState {
     pub settings_store: SettingsStore,
     pub settings: Mutex<SettingsRuntime>,
+    pub glossary: RwLock<Arc<GlossaryReplacer>>,
     pub secrets: Arc<dyn SecretStore>,
     pub captions: Mutex<CaptionStore>,
     pub minutes: Mutex<MinutesCoordinator>,
@@ -114,6 +117,20 @@ impl AppState {
             .lock()
             .map(|g| g.settings.clone())
             .unwrap_or_default()
+    }
+
+    pub fn glossary_replacer(&self) -> Arc<GlossaryReplacer> {
+        self.glossary
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| Arc::new(GlossaryReplacer::default()))
+    }
+
+    pub fn refresh_glossary(&self, settings: &AppSettings) {
+        let next = Arc::new(GlossaryReplacer::from_entries(&settings.glossary_entries));
+        if let Ok(mut g) = self.glossary.write() {
+            *g = next;
+        }
     }
 
     pub fn caption_rows_cloned(&self) -> Vec<CaptionRow> {
@@ -289,6 +306,7 @@ pub fn run() {
         session_ev_tx,
     );
 
+    let initial_glossary = Arc::new(GlossaryReplacer::from_entries(&settings.glossary_entries));
     let state = Arc::new(AppState {
         settings_store,
         settings: Mutex::new(SettingsRuntime {
@@ -297,6 +315,7 @@ pub fn run() {
             defer_save,
             legacy_engine_fallback,
         }),
+        glossary: RwLock::new(initial_glossary),
         secrets,
         captions: Mutex::new(CaptionStore::new()),
         minutes: Mutex::new(MinutesCoordinator::new()),
@@ -332,7 +351,13 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 while let Some(ev) = session_ev_rx.recv().await {
                     match ev {
-                        SessionEvent::Caption(update) => {
+                        SessionEvent::Caption(mut update) => {
+                            let replacer = state_ev.glossary_replacer();
+                            if !replacer.is_empty() {
+                                for seg in &mut update.segments {
+                                    replacer.apply_to_segment(seg);
+                                }
+                            }
                             let outcome = state_ev
                                 .captions
                                 .lock()
@@ -433,11 +458,19 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let label = window.label();
+                if label == "glossary" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 if label != "main" && label != "caption-bar" {
                     return;
                 }
                 api.prevent_close();
                 let app_handle = window.app_handle().clone();
+                if let Some(gloss) = app_handle.get_webview_window("glossary") {
+                    let _ = gloss.hide();
+                }
                 let state = app_handle.state::<Arc<AppState>>().inner().clone();
                 if state.shutting_down.swap(true, Ordering::SeqCst) {
                     return;
@@ -475,6 +508,8 @@ pub fn run() {
             commands::set_caption_bar_height,
             commands::set_caption_bar_pin,
             commands::sync_caption_bar_bounds,
+            commands::open_glossary_window,
+            commands::apply_glossary_to_current_captions,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

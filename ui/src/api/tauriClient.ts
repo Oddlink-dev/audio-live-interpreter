@@ -291,6 +291,24 @@ export const tauriClient = {
     return invoke<ActionResultDto>("set_caption_bar_pin", { pinned });
   },
 
+  async openGlossaryWindow(): Promise<ActionResultDto> {
+    if (!isTauriRuntime()) {
+      const url = new URL(window.location.href);
+      url.searchParams.set("view", "glossary");
+      window.history.replaceState(null, "", url.toString());
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      return { ok: true, notice: null };
+    }
+    return invoke<ActionResultDto>("open_glossary_window");
+  },
+
+  async applyGlossaryToCurrentCaptions(): Promise<ActionResultDto> {
+    if (!isTauriRuntime()) {
+      return { ok: true, notice: "브라우저 미리보기 모드입니다." };
+    }
+    return invoke<ActionResultDto>("apply_glossary_to_current_captions");
+  },
+
   async syncCaptionBarBounds(): Promise<ActionResultDto> {
     if (!isTauriRuntime()) {
       return { ok: true, notice: null, settings: { ...previewSettings } };
@@ -322,17 +340,25 @@ export const tauriClient = {
     return !current;
   },
 
-  getWindowMode(): "main" | "caption-bar" {
+  getWindowMode(): "main" | "caption-bar" | "glossary" {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      if (params.get("view") === "bar") {
+      const view = params.get("view");
+      if (view === "bar") {
         return "caption-bar";
+      }
+      if (view === "glossary") {
+        return "glossary";
       }
     }
     if (isTauriRuntime()) {
       try {
-        if (getCurrentWindow().label === "caption-bar") {
+        const label = getCurrentWindow().label;
+        if (label === "caption-bar") {
           return "caption-bar";
+        }
+        if (label === "glossary") {
+          return "glossary";
         }
       } catch {
         // Fallback to URL param detection.

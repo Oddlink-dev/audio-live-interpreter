@@ -329,7 +329,10 @@ pub fn exit_caption_bar_inner(app: &AppHandle, state: &AppState) -> Result<(), S
 }
 
 #[tauri::command]
-pub async fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> Result<BootstrapDto, String> {
+pub async fn get_bootstrap_state(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<BootstrapDto, String> {
     let settings = state.settings_snapshot();
     let devices = state.session.list_devices().await;
     let cable_prompt = state.session.check_cable_prompt().await;
@@ -337,7 +340,11 @@ pub async fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> Result<Boot
     let resolved_minutes_dir =
         display_resolved_minutes_dir(settings.minutes_folder_path.as_deref());
 
-    let mut initial_notices = state.take_initial_notices();
+    let mut initial_notices = if window.label() == "main" {
+        state.take_initial_notices()
+    } else {
+        Vec::new()
+    };
     let capture_missing = settings
         .capture_device_id
         .as_deref()
@@ -412,11 +419,21 @@ pub async fn update_settings(
         || prev_settings.target_language != next_settings.target_language;
     let devices_changed = prev_settings.capture_device_id != next_settings.capture_device_id
         || prev_settings.render_device_id != next_settings.render_device_id;
+    let glossary_changed = prev_settings.glossary_entries != next_settings.glossary_entries
+        || prev_settings.glossary_hints != next_settings.glossary_hints;
+
+    if glossary_changed {
+        state.refresh_glossary(&next_settings);
+    }
 
     state
         .session
         .update_settings_runtime(next_settings.clone(), lang_changed, devices_changed)
         .await;
+
+    if glossary_changed {
+        state.session.update_glossary_runtime(&next_settings).await;
+    }
 
     if prev_settings.caption_bar_height != next_settings.caption_bar_height
         || prev_settings.always_on_top_bar != next_settings.always_on_top_bar
@@ -1122,6 +1139,61 @@ pub async fn sync_caption_bar_bounds(
         settings: Some(settings.to_dto()),
         resolved_minutes_dir: None,
     })
+}
+
+#[tauri::command]
+pub async fn open_glossary_window(app: AppHandle) -> Result<ActionResultDto, String> {
+    let Some(win) = app.get_webview_window("glossary") else {
+        return Ok(ActionResultDto::err("용어사전 창을 찾을 수 없습니다."));
+    };
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(ActionResultDto::ok_quiet())
+}
+
+#[tauri::command]
+pub async fn apply_glossary_to_current_captions(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ActionResultDto, String> {
+    let replacer = state.glossary_replacer();
+    if replacer.is_empty() {
+        return Ok(ActionResultDto::ok_with_notice(
+            "등록된 오인식 교정 규칙이 없습니다.",
+        ));
+    }
+
+    let outcome = {
+        let mut captions = state.captions.lock().map_err(|_| "잠금 오류".to_string())?;
+        captions.apply_glossary(&replacer).map(|(revision, changed_rows)| {
+            let rows = captions.rows().iter().map(|r| r.to_dto()).collect::<Vec<_>>();
+            (revision, changed_rows, rows)
+        })
+    };
+
+    let Some((revision, changed_rows, rows)) = outcome else {
+        return Ok(ActionResultDto::ok_with_notice(
+            "현재 자막에서 교정할 항목이 없습니다.",
+        ));
+    };
+
+    let viewing = state
+        .minutes
+        .lock()
+        .map(|m| m.is_viewing_loaded_minutes())
+        .unwrap_or(false);
+    let _ = app.emit(
+        "caption:reset",
+        CaptionResetEventDto {
+            revision,
+            rows,
+            is_viewing_loaded_minutes: viewing,
+        },
+    );
+    let msg = format!("현재 자막 {changed_rows}개 항목을 용어사전으로 교정했습니다.");
+    emit_notice(&app, &msg);
+    Ok(ActionResultDto::ok_with_notice(msg))
 }
 
 #[allow(dead_code)]

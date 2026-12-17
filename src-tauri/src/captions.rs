@@ -247,6 +247,43 @@ impl CaptionStore {
         Ok(self.revision)
     }
 
+    /// 현재 저장된 모든 자막 행의 원문·번역에 용어사전 치환을 일괄 적용한다.
+    /// 변경된 행이 있으면 `(새 revision, 변경된 행 수)`를 반환한다.
+    pub fn apply_glossary(&mut self, replacer: &crate::glossary::GlossaryReplacer) -> Option<(u64, usize)> {
+        if replacer.is_empty() || self.rows.is_empty() {
+            return None;
+        }
+        let mut changed_rows = 0usize;
+        for row in &mut self.rows {
+            let mut row_changed = false;
+            if !row.source_text.is_empty() {
+                let next_src = replacer.apply_to_text(&row.source_text);
+                if next_src != row.source_text {
+                    row.source_text = next_src;
+                    row_changed = true;
+                }
+            }
+            if let Some(tgt) = &row.target_text {
+                if !tgt.is_empty() {
+                    let next_tgt = replacer.apply_to_text(tgt);
+                    if &next_tgt != tgt {
+                        row.target_text = Some(next_tgt);
+                        row_changed = true;
+                    }
+                }
+            }
+            if row_changed {
+                changed_rows += 1;
+            }
+        }
+        if changed_rows == 0 {
+            None
+        } else {
+            self.revision += 1;
+            Some((self.revision, changed_rows))
+        }
+    }
+
     /// 열려 있는 행들을 `Interrupted`로 확정하고 변경된 행 목록과 새 리비전을 반환한다.
     pub fn finalize_open_rows(&mut self) -> Option<(u64, Vec<CaptionRow>)> {
         let mut updated = Vec::new();
@@ -413,5 +450,56 @@ mod tests {
         assert_eq!(finalized.1.len(), 1);
         assert_eq!(store.rows()[1].source_state, CaptionState::Interrupted);
         assert_eq!(store.rows()[1].translation_state, TranslationState::Interrupted);
+    }
+
+    #[test]
+    fn caption_store_apply_glossary_updates_existing_rows_and_bumps_revision() {
+        use crate::glossary::{GlossaryEntry, GlossaryReplacer};
+
+        let mut store = CaptionStore::new();
+        store
+            .apply(CaptionUpdate::upsert(vec![
+                seg(
+                    "S1",
+                    "We use silfax for wafer",
+                    CaptionState::Final,
+                    Some("실팩스를 사용합니다"),
+                    TranslationState::Final,
+                ),
+                seg(
+                    "S2",
+                    "Unchanged sentence",
+                    CaptionState::Final,
+                    Some("변경 없는 문장"),
+                    TranslationState::Final,
+                ),
+            ]))
+            .unwrap();
+        let rev_before = store.revision();
+
+        let replacer = GlossaryReplacer::from_entries(&[
+            GlossaryEntry {
+                wrong: "silfax".to_string(),
+                correct: "Silfex".to_string(),
+            },
+            GlossaryEntry {
+                wrong: "실팩스".to_string(),
+                correct: "Silfex".to_string(),
+            },
+        ]);
+
+        let (rev_after, changed) = store.apply_glossary(&replacer).unwrap();
+        assert_eq!(rev_after, rev_before + 1);
+        assert_eq!(changed, 1);
+        assert_eq!(store.rows()[0].source_text, "We use Silfex for wafer");
+        assert_eq!(
+            store.rows()[0].target_text.as_deref(),
+            Some("Silfex를 사용합니다")
+        );
+        assert_eq!(store.rows()[1].source_text, "Unchanged sentence");
+
+        // 재적용 시 변경 없음 -> None 반환, revision 불변
+        assert_eq!(store.apply_glossary(&replacer), None);
+        assert_eq!(store.revision(), rev_after);
     }
 }

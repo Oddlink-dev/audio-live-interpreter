@@ -69,6 +69,7 @@ pub struct SonioxOptions {
     pub model: String,
     pub language_hints: Vec<String>,
     pub target_language: String,
+    pub context_terms: Vec<String>,
     pub enable_endpoint_detection: bool,
     pub max_endpoint_delay_ms: i32,
     pub max_reconnect_attempts: usize,
@@ -86,6 +87,7 @@ impl Default for SonioxOptions {
             model: "stt-rt-v6".to_string(),
             language_hints: vec!["en".to_string(), "ko".to_string()],
             target_language: "ko".to_string(),
+            context_terms: Vec::new(),
             enable_endpoint_detection: true,
             max_endpoint_delay_ms: 1000,
             max_reconnect_attempts: 5,
@@ -168,6 +170,17 @@ pub fn build_config_json(options: &SonioxOptions) -> String {
                 "target_language": options.target_language.trim()
             }),
         );
+    }
+    let ctx_terms: Vec<&str> = options
+        .context_terms
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(200)
+        .collect();
+    if !ctx_terms.is_empty() {
+        obj.insert("context".into(), json!({ "terms": ctx_terms }));
     }
     Value::Object(obj).to_string()
 }
@@ -1484,6 +1497,24 @@ mod tests {
         assert_eq!(build_language_hints(Some("  "), "ko"), vec!["en", "ko"]);
         assert_eq!(build_language_hints(Some("KO"), "ko"), vec!["KO"]);
         assert_eq!(build_language_hints(Some("ja"), "ko"), vec!["ja", "ko"]);
+    }
+
+    #[test]
+    fn soniox_config_serializes_and_omits_context_terms() {
+        let mut opts = SonioxOptions::default();
+        let cfg_empty: Value = serde_json::from_str(&build_config_json(&opts)).unwrap();
+        assert!(cfg_empty.get("context").is_none());
+
+        opts.context_terms = vec![
+            " Silfex ".to_string(),
+            "".to_string(),
+            "Lam Research".to_string(),
+        ];
+        let cfg_with: Value = serde_json::from_str(&build_config_json(&opts)).unwrap();
+        assert_eq!(
+            cfg_with["context"]["terms"],
+            json!(["Silfex", "Lam Research"])
+        );
     }
 
     #[test]

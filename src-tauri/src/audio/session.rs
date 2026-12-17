@@ -21,6 +21,7 @@ use crate::engines::soniox::{build_language_hints, SonioxOptions, SonioxSpeechPr
 use crate::engines::{
     CancelToken, EngineEvent, EngineIds, EngineNoticeMapper, EngineTransmission, SpeechProvider,
 };
+use crate::glossary::build_effective_hint_terms;
 use crate::ipc::{AudioDevicesDto, CablePromptDto, EngineStatus, OutputMode, TelemetryDto};
 use crate::secrets::SecretStore;
 use crate::settings::AppSettings;
@@ -1402,19 +1403,45 @@ impl AudioSession {
         }
     }
 
+    pub async fn update_glossary_runtime(&self, settings: &AppSettings) {
+        let provider = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|mut g| {
+                g.settings_snapshot.glossary_entries = settings.glossary_entries.clone();
+                g.settings_snapshot.glossary_hints = settings.glossary_hints.clone();
+                if g.running {
+                    g.provider.clone()
+                } else {
+                    None
+                }
+            });
+        if let Some(prov) = provider {
+            let terms = build_effective_hint_terms(
+                &settings.glossary_entries,
+                &settings.glossary_hints,
+            );
+            prov.update_glossary(settings.glossary_entries.clone(), terms)
+                .await;
+        }
+    }
+
     fn create_provider(&self, engine_id: &str, settings: &AppSettings) -> Arc<dyn SpeechProvider> {
+        let effective_terms =
+            build_effective_hint_terms(&settings.glossary_entries, &settings.glossary_hints);
         match engine_id {
             EngineIds::COHERE => {
                 let endpoint = try_normalize_websocket_url(Some(&settings.remote_server_url))
                     .unwrap_or_else(|_| "invalid://invalid".to_string());
-                Arc::new(CohereRemoteSpeechProvider::new(
-                    CohereRemoteOptions::new(
-                        endpoint,
-                        &settings.source_language_hint,
-                        &settings.target_language,
-                    ),
-                    self.secrets.clone(),
-                ))
+                let mut opts = CohereRemoteOptions::new(
+                    endpoint,
+                    &settings.source_language_hint,
+                    &settings.target_language,
+                );
+                opts.glossary_replacements = settings.glossary_entries.clone();
+                opts.glossary_terms = effective_terms;
+                Arc::new(CohereRemoteSpeechProvider::new(opts, self.secrets.clone()))
             }
             EngineIds::SONIOX => {
                 let model = if settings.soniox_model.trim().is_empty() {
@@ -1432,6 +1459,7 @@ impl AudioSession {
                 opts.model = model;
                 opts.language_hints = hints;
                 opts.target_language = target;
+                opts.context_terms = effective_terms;
                 Arc::new(SonioxSpeechProvider::new(opts, self.secrets.clone()))
             }
             _ => Arc::new(FakeSpeechProvider::create_demo()),

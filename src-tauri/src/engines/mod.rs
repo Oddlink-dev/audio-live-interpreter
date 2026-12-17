@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::audio::AudioChunk;
 use crate::captions::CaptionUpdate;
+use crate::glossary::GlossaryEntry;
 use crate::ipc::{EngineOptionDto, EngineStatus};
 use crate::validation::{is_private_websocket_url, try_normalize_websocket_url};
 
@@ -102,6 +103,14 @@ pub trait SpeechProvider: Send + Sync {
     ) -> BoxFuture<'_, Result<(), String>>;
     fn send_audio(&self, chunk: AudioChunk) -> BoxFuture<'_, Result<(), String>>;
     fn stop(&self) -> BoxFuture<'_, ()>;
+    /// 통역 실행 중 재연결 없이 용어사전을 동적으로 갱신한다(지원 엔진만 구현).
+    fn update_glossary(
+        &self,
+        _entries: Vec<GlossaryEntry>,
+        _terms: Vec<String>,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

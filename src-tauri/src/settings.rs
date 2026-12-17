@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::engines::EngineIds;
+use crate::glossary::{sanitize_glossary_entries, sanitize_glossary_hints, GlossaryEntry};
 use crate::ipc::{OutputMode, SettingsDto, SettingsPatchDto};
 use crate::validation::{
     clamp_bar_height, clamp_font_size, try_normalize_directory_path, try_normalize_language_hint,
@@ -15,6 +16,14 @@ use crate::validation::{
 
 fn default_true() -> bool {
     true
+}
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// `%AppData%\ALI\settings.json` 디스크 포맷(기존 WPF PascalCase 100% 호환).
@@ -49,6 +58,20 @@ pub struct AppSettings {
     pub auto_record: bool,
     #[serde(rename = "RemoteServerUrl", alias = "remoteServerUrl")]
     pub remote_server_url: String,
+    #[serde(
+        rename = "GlossaryEntries",
+        alias = "glossaryEntries",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub glossary_entries: Vec<GlossaryEntry>,
+    #[serde(
+        rename = "GlossaryHints",
+        alias = "glossaryHints",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub glossary_hints: Vec<String>,
     /// `WhisperModelPath` 등 기존 WPF/미지 필드를 라운드트립에서 유실 없이 보존한다.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -71,6 +94,8 @@ impl Default for AppSettings {
             minutes_folder_path: None,
             auto_record: true,
             remote_server_url: DEFAULT_REMOTE_SERVER_URL.to_string(),
+            glossary_entries: Vec::new(),
+            glossary_hints: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -93,6 +118,8 @@ impl AppSettings {
             minutes_folder_path: self.minutes_folder_path.clone(),
             auto_record: self.auto_record,
             remote_server_url: self.remote_server_url.clone(),
+            glossary_entries: self.glossary_entries.clone(),
+            glossary_hints: self.glossary_hints.clone(),
         }
     }
 }
@@ -199,6 +226,8 @@ impl SettingsStore {
         parsed.caption_font_size = clamp_font_size(parsed.caption_font_size);
         parsed.caption_bar_height = clamp_bar_height(parsed.caption_bar_height);
         parsed.caption_bar_font_size = clamp_font_size(parsed.caption_bar_font_size);
+        parsed.glossary_entries = sanitize_glossary_entries(&parsed.glossary_entries);
+        parsed.glossary_hints = sanitize_glossary_hints(&parsed.glossary_hints);
 
         let persisted_engine_id = parsed.engine_id.clone();
         let mut legacy_engine_fallback = None;
@@ -315,6 +344,12 @@ pub fn apply_settings_patch(
     if let Some(url) = &patch.remote_server_url {
         next.remote_server_url =
             try_normalize_websocket_url(Some(url)).map_err(str::to_string)?;
+    }
+    if let Some(entries) = &patch.glossary_entries {
+        next.glossary_entries = sanitize_glossary_entries(entries);
+    }
+    if let Some(hints) = &patch.glossary_hints {
+        next.glossary_hints = sanitize_glossary_hints(hints);
     }
 
     Ok((next, next_persisted_engine))
@@ -434,6 +469,43 @@ mod tests {
         let reloaded = store.load();
         assert!(!reloaded.settings.auto_record);
         assert!(!reloaded.settings.to_dto().auto_record);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glossary_fields_default_on_missing_or_null_and_roundtrip_cleanly() {
+        let dir = std::env::temp_dir().join(format!("ali_glossary_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        // 명시적 null이 있어도 손상 폴백(defer_save=true) 없이 빈 목록으로 로드되어야 한다.
+        fs::write(
+            &path,
+            r#"{"OutputMode":"CaptionOnly","EngineId":"fake","GlossaryEntries":null,"GlossaryHints":null}"#,
+        )
+        .unwrap();
+        let store = SettingsStore::new(path.clone());
+        let loaded = store.load();
+        assert!(!loaded.defer_save);
+        assert!(loaded.settings.glossary_entries.is_empty());
+        assert!(loaded.settings.glossary_hints.is_empty());
+
+        // 패치 적용 -> 저장 -> 재로드 라운드트립 검증
+        let patch: SettingsPatchDto = serde_json::from_str(
+            r#"{"glossaryEntries":[{"wrong":"실팩스","correct":"Silfex"}],"glossaryHints":["Silfex","ALI"]}"#,
+        )
+        .unwrap();
+        let (next, persisted) =
+            apply_settings_patch(&loaded.settings, &loaded.persisted_engine_id, &patch).unwrap();
+        store.save(&next, &persisted).unwrap();
+
+        let reloaded = store.load();
+        assert!(!reloaded.defer_save);
+        assert_eq!(reloaded.settings.glossary_entries.len(), 1);
+        assert_eq!(reloaded.settings.glossary_entries[0].wrong, "실팩스");
+        assert_eq!(reloaded.settings.glossary_entries[0].correct, "Silfex");
+        assert_eq!(reloaded.settings.glossary_hints, vec!["Silfex", "ALI"]);
 
         let _ = fs::remove_dir_all(&dir);
     }
