@@ -29,6 +29,10 @@ use crate::validation::{is_allowed_websocket_uri, is_valid_remote_token};
 pub const MAX_WS_MESSAGE_BYTES: usize = 1024 * 1024; // 1 MiB
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);
 pub const RUNTIME_TOKEN_REVOKED_CLOSE_CODE: u16 = 4001;
+pub const RUNTIME_ADMIN_DISCONNECTED_CLOSE_CODE: u16 = 4002;
+pub const DEFAULT_MAX_RECONNECT_ATTEMPTS: u32 = 6;
+pub const DEFAULT_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+pub const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(15);
 
 pub const MSG_CONNECTING: &str = "Cohere 원격 서버에 연결 중입니다.";
 pub const MSG_INVALID_ENDPOINT: &str =
@@ -37,6 +41,8 @@ pub const MSG_MISSING_TOKEN: &str =
     "Cohere 원격 서버 토큰이 없습니다 — [설정]에서 입력하세요";
 pub const MSG_AUTH_FAILURE: &str =
     "Cohere 원격 서버 토큰 인증에 실패했습니다 — [설정]에서 토큰을 확인하세요.";
+pub const MSG_ADMIN_DISCONNECTED: &str =
+    "관리자에 의해 원격 서버 연결이 종료되었습니다.";
 pub const MSG_RATE_LIMITED: &str =
     "Cohere 원격 서버 요청이 제한되었습니다 — 잠시 후 다시 시도하세요.";
 pub const MSG_INITIAL_CONNECT_FAILED: &str =
@@ -60,6 +66,9 @@ pub struct CohereRemoteOptions {
     pub connect_timeout: Duration,
     pub flush_timeout: Duration,
     pub ping_interval: Duration,
+    pub max_reconnect_attempts: u32,
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
 }
 
 impl CohereRemoteOptions {
@@ -83,6 +92,9 @@ impl CohereRemoteOptions {
             connect_timeout: Duration::from_secs(10),
             flush_timeout: Duration::from_secs(5),
             ping_interval: PING_INTERVAL,
+            max_reconnect_attempts: DEFAULT_MAX_RECONNECT_ATTEMPTS,
+            initial_backoff: DEFAULT_INITIAL_BACKOFF,
+            max_backoff: DEFAULT_MAX_BACKOFF,
         }
     }
 }
@@ -196,6 +208,81 @@ pub fn cohere_ws_config() -> WebSocketConfig {
 }
 
 type WsSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
+type WsRead = futures_util::stream::SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
+
+enum ConnectFailure {
+    Fatal(&'static str),
+    Retryable(&'static str),
+}
+
+async fn connect_and_configure_cohere(
+    endpoint: &str,
+    token: &str,
+    source_lang: &str,
+    target_lang: &str,
+    glossary_replacements: &[GlossaryEntry],
+    glossary_terms: &[String],
+    connect_timeout: Duration,
+    prefix: &str,
+) -> Result<(WsSink, WsRead), ConnectFailure> {
+    let mut request = endpoint
+        .into_client_request()
+        .map_err(|_| ConnectFailure::Fatal(MSG_INVALID_ENDPOINT))?;
+    let auth_header = format!("Bearer {token}");
+    let auth_val = HeaderValue::from_str(&auth_header)
+        .map_err(|_| ConnectFailure::Fatal(MSG_AUTH_FAILURE))?;
+    request.headers_mut().insert("Authorization", auth_val);
+
+    let ws_stream = match tokio::time::timeout(
+        connect_timeout,
+        connect_async_with_config(request, Some(cohere_ws_config()), false),
+    )
+    .await
+    {
+        Ok(Ok((stream, _))) => stream,
+        Ok(Err(WsError::Http(resp))) => {
+            let code = resp.status();
+            tracing::warn!(prefix = %prefix, status = code.as_u16(), "cohere ws handshake rejected");
+            if code == StatusCode::UNAUTHORIZED || code == StatusCode::FORBIDDEN {
+                return Err(ConnectFailure::Fatal(MSG_AUTH_FAILURE));
+            }
+            if code == StatusCode::TOO_MANY_REQUESTS || code == StatusCode::SERVICE_UNAVAILABLE {
+                return Err(ConnectFailure::Retryable(MSG_RATE_LIMITED));
+            }
+            return Err(ConnectFailure::Retryable(MSG_INITIAL_CONNECT_FAILED));
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(prefix = %prefix, error = %err, "cohere ws connect failed");
+            return Err(ConnectFailure::Retryable(MSG_INITIAL_CONNECT_FAILED));
+        }
+        Err(_) => {
+            tracing::warn!(prefix = %prefix, "cohere ws connect timed out");
+            return Err(ConnectFailure::Retryable(MSG_INITIAL_CONNECT_FAILED));
+        }
+    };
+
+    let (mut write, read) = ws_stream.split();
+    let config_json = build_config_json_with_glossary(
+        source_lang,
+        target_lang,
+        glossary_replacements,
+        glossary_terms,
+    );
+    if write
+        .send(Message::Text(config_json.into()))
+        .await
+        .is_err()
+    {
+        return Err(ConnectFailure::Retryable(MSG_INITIAL_CONNECT_FAILED));
+    }
+    Ok((write, read))
+}
+
+fn compute_reconnect_backoff(attempt: u32, initial: Duration, max: Duration) -> Duration {
+    let exp = attempt.saturating_sub(1).min(10);
+    let factor = 1u32.checked_shl(exp).unwrap_or(u32::MAX);
+    initial.saturating_mul(factor).min(max)
+}
 
 static COHERE_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -213,6 +300,8 @@ struct CohereInner {
     events_tx: Option<mpsc::UnboundedSender<EngineEvent>>,
     open_segments: HashMap<String, CaptionSegment>,
     fallback_seq: u64,
+    glossary_replacements: Vec<GlossaryEntry>,
+    glossary_terms: Vec<String>,
     loop_cancel: Option<CancelToken>,
     recv_task: Option<JoinHandle<()>>,
     ping_task: Option<JoinHandle<()>>,
@@ -221,6 +310,8 @@ struct CohereInner {
 impl CohereRemoteSpeechProvider {
     pub fn new(options: CohereRemoteOptions, secrets: Arc<dyn SecretStore>) -> Self {
         let n = COHERE_INSTANCE_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+        let init_rep = options.glossary_replacements.clone();
+        let init_terms = options.glossary_terms.clone();
         Self {
             options,
             secrets,
@@ -232,6 +323,8 @@ impl CohereRemoteSpeechProvider {
                 events_tx: None,
                 open_segments: HashMap::new(),
                 fallback_seq: 0,
+                glossary_replacements: init_rep,
+                glossary_terms: init_terms,
                 loop_cancel: None,
                 recv_task: None,
                 ping_task: None,
@@ -318,17 +411,17 @@ impl SpeechProvider for CohereRemoteSpeechProvider {
                 "cohere ws connecting"
             );
 
-            let mut request = match options.endpoint.as_str().into_client_request() {
-                Ok(r) => r,
-                Err(_) => return fail_start(MSG_INVALID_ENDPOINT),
-            };
-            let auth_header = format!("Bearer {}", token.as_str());
-            let Ok(auth_val) = HeaderValue::from_str(&auth_header) else {
-                return fail_start(MSG_AUTH_FAILURE);
-            };
-            request.headers_mut().insert("Authorization", auth_val);
+            let (init_rep, init_terms) = inner
+                .lock()
+                .map(|g| (g.glossary_replacements.clone(), g.glossary_terms.clone()))
+                .unwrap_or_else(|_| {
+                    (
+                        options.glossary_replacements.clone(),
+                        options.glossary_terms.clone(),
+                    )
+                });
 
-            let ws_stream = tokio::select! {
+            let (write, read) = tokio::select! {
                 _ = ct.cancelled() => {
                     tracing::info!(prefix = %prefix, "cohere ws connect cancelled");
                     if let Ok(mut g) = inner.lock() {
@@ -336,65 +429,50 @@ impl SpeechProvider for CohereRemoteSpeechProvider {
                     }
                     return Err("취소되었습니다.".to_string());
                 }
-                res = tokio::time::timeout(
+                res = connect_and_configure_cohere(
+                    &options.endpoint,
+                    token.as_str(),
+                    &options.source_language_hint,
+                    &options.target_language,
+                    &init_rep,
+                    &init_terms,
                     options.connect_timeout,
-                    connect_async_with_config(request, Some(cohere_ws_config()), false),
+                    &prefix,
                 ) => {
                     match res {
-                        Ok(Ok((stream, _))) => stream,
-                        Ok(Err(WsError::Http(resp))) => {
-                            let code = resp.status();
-                            tracing::warn!(prefix = %prefix, status = code.as_u16(), "cohere ws handshake rejected");
-                            if code == StatusCode::UNAUTHORIZED || code == StatusCode::FORBIDDEN {
-                                return fail_start(MSG_AUTH_FAILURE);
-                            }
-                            if code == StatusCode::TOO_MANY_REQUESTS || code == StatusCode::SERVICE_UNAVAILABLE {
-                                return fail_start(MSG_RATE_LIMITED);
-                            }
-                            return fail_start(MSG_INITIAL_CONNECT_FAILED);
-                        }
-                        Ok(Err(err)) => {
-                            tracing::warn!(prefix = %prefix, error = %err, "cohere ws connect failed");
-                            return fail_start(MSG_INITIAL_CONNECT_FAILED);
-                        }
-                        Err(_) => {
-                            tracing::warn!(prefix = %prefix, "cohere ws connect timed out");
-                            return fail_start(MSG_INITIAL_CONNECT_FAILED);
+                        Ok(pair) => pair,
+                        Err(ConnectFailure::Fatal(msg)) | Err(ConnectFailure::Retryable(msg)) => {
+                            return fail_start(msg);
                         }
                     }
                 }
             };
-
-            let (mut write, mut read) = ws_stream.split();
-            let config_json = build_config_json_with_glossary(
-                &options.source_language_hint,
-                &options.target_language,
-                &options.glossary_replacements,
-                &options.glossary_terms,
-            );
-            if write
-                .send(Message::Text(config_json.into()))
-                .await
-                .is_err()
-            {
-                return fail_start(MSG_INITIAL_CONNECT_FAILED);
-            }
 
             let sink_arc = Arc::new(AsyncMutex::new(write));
             let loop_cancel = CancelToken::new();
             let (actual_flush_tx, actual_flush_rx) = oneshot::channel::<()>();
             let ping_interval = options.ping_interval;
 
-            let ping_sink = sink_arc.clone();
+            let ping_inner = inner.clone();
             let ping_cancel = loop_cancel.clone();
             let ping_task = tokio::spawn(async move {
                 loop {
                     tokio::select! {
                         _ = ping_cancel.cancelled() => break,
                         _ = tokio::time::sleep(ping_interval) => {
-                            let mut s = ping_sink.lock().await;
-                            if s.send(Message::Ping(Vec::new().into())).await.is_err() {
-                                break;
+                            let cur_sink = ping_inner
+                                .lock()
+                                .ok()
+                                .and_then(|g| {
+                                    if g.stopping || g.status != EngineStatus::Running {
+                                        None
+                                    } else {
+                                        g.sink.clone()
+                                    }
+                                });
+                            if let Some(sink_arc) = cur_sink {
+                                let mut s = sink_arc.lock().await;
+                                let _ = s.send(Message::Ping(Vec::new().into())).await;
                             }
                         }
                     }
@@ -405,122 +483,262 @@ impl SpeechProvider for CohereRemoteSpeechProvider {
             let recv_cancel = loop_cancel.clone();
             let recv_events = events_tx.clone();
             let recv_prefix = prefix.clone();
+            let recv_options = options.clone();
+            let recv_token = token.clone();
             let recv_task = tokio::spawn(async move {
                 let mut flush_tx_opt = Some(actual_flush_tx);
+                let mut current_read = read;
+                let mut reconnect_epoch: u64 = 0;
+
                 loop {
-                    let msg_opt = tokio::select! {
-                        _ = recv_cancel.cancelled() => break,
-                        m = read.next() => m,
+                    let active_prefix = if reconnect_epoch == 0 {
+                        recv_prefix.clone()
+                    } else {
+                        format!("{recv_prefix}r{reconnect_epoch}-")
                     };
 
-                    let Some(msg_res) = msg_opt else {
-                        let is_stopping = recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
-                        if is_stopping {
-                            if let Some(tx) = flush_tx_opt.take() {
-                                let _ = tx.send(());
-                            }
-                        } else {
-                            trigger_cohere_fault(&recv_inner, &recv_events, MSG_CONNECTION_LOST);
-                        }
-                        break;
-                    };
+                    enum DropOutcome {
+                        Stop,
+                        Fatal(&'static str),
+                        Reconnect,
+                    }
 
-                    match msg_res {
-                        Ok(Message::Text(txt)) => {
-                            let Ok(parsed) = parse_server_message(&txt) else {
-                                continue;
-                            };
-                            match parsed.msg_type.as_str() {
-                                "ack" | "pong" => {}
-                                "flushed" => {
-                                    let is_stopping =
-                                        recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
-                                    if !is_stopping {
-                                        trigger_cohere_fault(
-                                            &recv_inner,
-                                            &recv_events,
-                                            MSG_CONNECTION_LOST,
-                                        );
-                                    } else if let Some(tx) = flush_tx_opt.take() {
-                                        let _ = tx.send(());
-                                    }
-                                    break;
-                                }
-                                "error" => {
-                                    let is_stopping =
-                                        recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
-                                    tracing::warn!(prefix = %recv_prefix, is_stopping, "cohere ws server error message received");
-                                    if is_stopping {
-                                        if let Some(tx) = flush_tx_opt.take() {
-                                            let _ = tx.send(());
-                                        }
-                                    } else {
-                                        trigger_cohere_fault(
-                                            &recv_inner,
-                                            &recv_events,
-                                            MSG_SERVER_ERROR,
-                                        );
-                                    }
-                                    break;
-                                }
-                                "warning" => {
-                                    let is_stopping =
-                                        recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
-                                    if !is_stopping {
-                                        let text = parsed
-                                            .message
-                                            .as_deref()
-                                            .map(str::trim)
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or(MSG_SERVER_WARNING)
-                                            .to_string();
-                                        tracing::warn!(
-                                            prefix = %recv_prefix,
-                                            code = ?parsed.code,
-                                            "cohere ws server warning received"
-                                        );
-                                        let _ = recv_events.send(EngineEvent::Warning(text));
-                                    }
-                                }
-                                "caption" => {
-                                    process_cohere_caption(
-                                        &recv_inner,
-                                        &recv_events,
-                                        &recv_prefix,
-                                        parsed,
-                                    );
-                                }
-                                _ => {}
-                            }
-                        }
-                        Ok(Message::Close(frame)) => {
-                            let code = frame.as_ref().map(|f| u16::from(f.code));
-                            let reason = frame.as_ref().map(|f| f.reason.as_str()).unwrap_or("");
+                    let outcome = loop {
+                        let msg_opt = tokio::select! {
+                            _ = recv_cancel.cancelled() => break DropOutcome::Stop,
+                            m = current_read.next() => m,
+                        };
+
+                        let Some(msg_res) = msg_opt else {
                             let is_stopping = recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
-                            tracing::info!(prefix = %recv_prefix, close_code = ?code, reason = ?reason, is_stopping, "cohere ws close frame");
-                            if code == Some(RUNTIME_TOKEN_REVOKED_CLOSE_CODE) && !is_stopping {
-                                trigger_cohere_fault(&recv_inner, &recv_events, MSG_AUTH_FAILURE);
-                            } else if is_stopping {
-                                if let Some(tx) = flush_tx_opt.take() {
-                                    let _ = tx.send(());
-                                }
-                            } else {
-                                trigger_cohere_fault(&recv_inner, &recv_events, MSG_CONNECTION_LOST);
-                            }
-                            break;
-                        }
-                        Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Binary(_)) | Ok(Message::Frame(_)) => {}
-                        Err(err) => {
-                            let is_stopping = recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
-                            tracing::warn!(prefix = %recv_prefix, is_stopping, error = %err, "cohere ws recv error");
                             if is_stopping {
                                 if let Some(tx) = flush_tx_opt.take() {
                                     let _ = tx.send(());
                                 }
-                            } else {
-                                trigger_cohere_fault(&recv_inner, &recv_events, MSG_CONNECTION_LOST);
+                                break DropOutcome::Stop;
                             }
+                            break DropOutcome::Reconnect;
+                        };
+
+                        match msg_res {
+                            Ok(Message::Text(txt)) => {
+                                let Ok(parsed) = parse_server_message(&txt) else {
+                                    continue;
+                                };
+                                match parsed.msg_type.as_str() {
+                                    "ack" | "pong" => {}
+                                    "flushed" => {
+                                        let is_stopping =
+                                            recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
+                                        if is_stopping {
+                                            if let Some(tx) = flush_tx_opt.take() {
+                                                let _ = tx.send(());
+                                            }
+                                            break DropOutcome::Stop;
+                                        }
+                                        break DropOutcome::Reconnect;
+                                    }
+                                    "error" => {
+                                        let is_stopping =
+                                            recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
+                                        tracing::warn!(prefix = %active_prefix, is_stopping, code = ?parsed.code, "cohere ws server error message received");
+                                        if is_stopping {
+                                            if let Some(tx) = flush_tx_opt.take() {
+                                                let _ = tx.send(());
+                                            }
+                                            break DropOutcome::Stop;
+                                        }
+                                        break DropOutcome::Reconnect;
+                                    }
+                                    "warning" => {
+                                        let is_stopping =
+                                            recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
+                                        if !is_stopping {
+                                            let text = parsed
+                                                .message
+                                                .as_deref()
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or(MSG_SERVER_WARNING)
+                                                .to_string();
+                                            tracing::warn!(
+                                                prefix = %active_prefix,
+                                                code = ?parsed.code,
+                                                "cohere ws server warning received"
+                                            );
+                                            let _ = recv_events.send(EngineEvent::Warning(text));
+                                        }
+                                    }
+                                    "caption" => {
+                                        process_cohere_caption(
+                                            &recv_inner,
+                                            &recv_events,
+                                            &active_prefix,
+                                            parsed,
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            Ok(Message::Close(frame)) => {
+                                let code = frame.as_ref().map(|f| u16::from(f.code));
+                                let reason = frame.as_ref().map(|f| f.reason.as_str()).unwrap_or("");
+                                let is_stopping = recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
+                                tracing::info!(prefix = %active_prefix, close_code = ?code, reason = ?reason, is_stopping, "cohere ws close frame");
+                                if is_stopping {
+                                    if let Some(tx) = flush_tx_opt.take() {
+                                        let _ = tx.send(());
+                                    }
+                                    break DropOutcome::Stop;
+                                }
+                                if code == Some(RUNTIME_TOKEN_REVOKED_CLOSE_CODE) {
+                                    break DropOutcome::Fatal(MSG_AUTH_FAILURE);
+                                }
+                                if code == Some(RUNTIME_ADMIN_DISCONNECTED_CLOSE_CODE) {
+                                    break DropOutcome::Fatal(MSG_ADMIN_DISCONNECTED);
+                                }
+                                break DropOutcome::Reconnect;
+                            }
+                            Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Binary(_)) | Ok(Message::Frame(_)) => {}
+                            Err(err) => {
+                                let is_stopping = recv_inner.lock().map(|g| g.stopping).unwrap_or(false);
+                                tracing::warn!(prefix = %active_prefix, is_stopping, error = %err, "cohere ws recv error");
+                                if is_stopping {
+                                    if let Some(tx) = flush_tx_opt.take() {
+                                        let _ = tx.send(());
+                                    }
+                                    break DropOutcome::Stop;
+                                }
+                                break DropOutcome::Reconnect;
+                            }
+                        }
+                    };
+
+                    match outcome {
+                        DropOutcome::Stop => break,
+                        DropOutcome::Fatal(msg) => {
+                            trigger_cohere_fault(&recv_inner, &recv_events, msg);
                             break;
+                        }
+                        DropOutcome::Reconnect => {
+                            if recv_cancel.is_cancelled()
+                                || recv_inner.lock().map(|g| g.stopping).unwrap_or(true)
+                            {
+                                break;
+                            }
+                            // Drop stale sink and mark any in-flight partial captions interrupted before reconnecting.
+                            if let Ok(mut g) = recv_inner.lock() {
+                                g.sink = None;
+                            }
+                            flush_open_segments(&recv_inner, &recv_events);
+
+                            let max_attempts = recv_options.max_reconnect_attempts;
+                            if max_attempts == 0 {
+                                trigger_cohere_fault(&recv_inner, &recv_events, MSG_CONNECTION_LOST);
+                                break;
+                            }
+
+                            let mut reconnected = false;
+                            for attempt in 1..=max_attempts {
+                                if recv_cancel.is_cancelled()
+                                    || recv_inner.lock().map(|g| g.stopping).unwrap_or(true)
+                                {
+                                    return;
+                                }
+                                let delay = compute_reconnect_backoff(
+                                    attempt,
+                                    recv_options.initial_backoff,
+                                    recv_options.max_backoff,
+                                );
+                                if let Ok(mut g) = recv_inner.lock() {
+                                    if g.stopping {
+                                        return;
+                                    }
+                                    g.status = EngineStatus::Reconnecting;
+                                }
+                                let _ = recv_events.send(EngineEvent::Status {
+                                    status: EngineStatus::Reconnecting,
+                                    message: Some(format!(
+                                        "원격 서버 연결이 끊어져 재연결 중입니다 ({attempt}/{max_attempts})."
+                                    )),
+                                });
+                                tracing::warn!(
+                                    prefix = %recv_prefix,
+                                    attempt,
+                                    max_attempts,
+                                    delay_ms = delay.as_millis() as u64,
+                                    "cohere ws scheduling reconnect"
+                                );
+
+                                tokio::select! {
+                                    _ = recv_cancel.cancelled() => return,
+                                    _ = tokio::time::sleep(delay) => {}
+                                }
+                                if recv_inner.lock().map(|g| g.stopping).unwrap_or(true) {
+                                    return;
+                                }
+
+                                let (cur_rep, cur_terms) = recv_inner
+                                    .lock()
+                                    .map(|g| (g.glossary_replacements.clone(), g.glossary_terms.clone()))
+                                    .unwrap_or_default();
+
+                                match connect_and_configure_cohere(
+                                    &recv_options.endpoint,
+                                    recv_token.as_str(),
+                                    &recv_options.source_language_hint,
+                                    &recv_options.target_language,
+                                    &cur_rep,
+                                    &cur_terms,
+                                    recv_options.connect_timeout,
+                                    &recv_prefix,
+                                )
+                                .await
+                                {
+                                    Ok((next_write, next_read)) => {
+                                        let ok = if let Ok(mut g) = recv_inner.lock() {
+                                            if g.stopping {
+                                                false
+                                            } else {
+                                                g.sink = Some(Arc::new(AsyncMutex::new(next_write)));
+                                                g.status = EngineStatus::Running;
+                                                true
+                                            }
+                                        } else {
+                                            false
+                                        };
+                                        if !ok {
+                                            return;
+                                        }
+                                        reconnect_epoch += 1;
+                                        current_read = next_read;
+                                        tracing::info!(
+                                            prefix = %recv_prefix,
+                                            attempt,
+                                            epoch = reconnect_epoch,
+                                            "cohere ws reconnected"
+                                        );
+                                        let _ = recv_events.send(EngineEvent::Status {
+                                            status: EngineStatus::Running,
+                                            message: None,
+                                        });
+                                        reconnected = true;
+                                        break;
+                                    }
+                                    Err(ConnectFailure::Fatal(msg)) => {
+                                        trigger_cohere_fault(&recv_inner, &recv_events, msg);
+                                        return;
+                                    }
+                                    Err(ConnectFailure::Retryable(_)) => {
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            if !reconnected {
+                                trigger_cohere_fault(&recv_inner, &recv_events, MSG_CONNECTION_LOST);
+                                break;
+                            }
                         }
                     }
                 }
@@ -582,14 +800,15 @@ impl SpeechProvider for CohereRemoteSpeechProvider {
                 let mut s = sink_arc.lock().await;
                 s.send(Message::Binary(chunk.data.into())).await
             };
-            if send_res.is_err() {
-                if let Some(tx) = events_tx {
-                    let is_stopping = inner.lock().map(|g| g.stopping).unwrap_or(false);
-                    if !is_stopping {
-                        trigger_cohere_fault(&inner, &tx, MSG_SEND_FAILED);
+            if let Err(err) = send_res {
+                tracing::warn!(error = %err, "cohere ws audio send failed; deferring recovery to recv loop");
+                if let Ok(mut guard) = inner.lock() {
+                    if !guard.stopping && guard.status == EngineStatus::Running {
+                        guard.sink = None;
                     }
                 }
             }
+            let _ = events_tx;
             Ok(())
         })
     }
@@ -693,9 +912,11 @@ impl SpeechProvider for CohereRemoteSpeechProvider {
         let inner = self.inner.clone();
         Box::pin(async move {
             let sink = {
-                let Ok(guard) = inner.lock() else {
+                let Ok(mut guard) = inner.lock() else {
                     return;
                 };
+                guard.glossary_replacements = entries.clone();
+                guard.glossary_terms = terms.clone();
                 if guard.stopping || guard.status != EngineStatus::Running {
                     return;
                 }
@@ -1161,5 +1382,162 @@ mod tests {
         provider.stop().await;
         assert_eq!(provider.status(), EngineStatus::Stopped);
         srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cohere_auto_reconnects_after_drop_and_preserves_caption_history() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            // 1st connection: emit R-0001 then drop (simulating server restart / tunnel reset)
+            let (stream1, _) = listener.accept().await.unwrap();
+            let mut ws1 = tokio_tungstenite::accept_async(stream1).await.unwrap();
+            let _cfg1 = ws1.next().await.unwrap().unwrap();
+            let _ = ws1
+                .send(Message::Text(
+                    r#"{"type":"caption","sentence_id":"R-0001","source_text":"First","source_state":"final","translation_state":"not_provided","source_language":"ko"}"#.into(),
+                ))
+                .await;
+            let _ = ws1
+                .send(Message::Close(Some(CloseFrame {
+                    code: CloseCode::Away,
+                    reason: "server_restart".into(),
+                })))
+                .await;
+            drop(ws1);
+
+            // 2nd connection: receive fresh config (with updated glossary) and emit R-0001 again
+            let (stream2, _) = listener.accept().await.unwrap();
+            let mut ws2 = tokio_tungstenite::accept_async(stream2).await.unwrap();
+            let cfg2 = ws2.next().await.unwrap().unwrap().into_text().unwrap();
+            let cfg2_json: Value = serde_json::from_str(&cfg2).unwrap();
+            assert_eq!(cfg2_json["type"], "config");
+            assert_eq!(cfg2_json["glossary_terms"], json!(["Silfex"]));
+
+            let _ = ws2
+                .send(Message::Text(
+                    r#"{"type":"caption","sentence_id":"R-0001","source_text":"AfterReconnect","source_state":"final","translation_state":"not_provided","source_language":"ko"}"#.into(),
+                ))
+                .await;
+
+            while let Some(Ok(msg)) = ws2.next().await {
+                if let Message::Text(t) = msg {
+                    if t.contains("flush") {
+                        let _ = ws2.send(Message::Text(r#"{"type":"flushed"}"#.into())).await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        secrets.set(KEY_REMOTE_SERVER_TOKEN, "valid-tok").unwrap();
+        let mut opts = CohereRemoteOptions::new(
+            format!("ws://127.0.0.1:{}/ws/transcribe", addr.port()),
+            "ko",
+            "ko",
+        );
+        opts.initial_backoff = Duration::from_millis(20);
+        opts.max_backoff = Duration::from_millis(50);
+        opts.max_reconnect_attempts = 3;
+
+        let provider = CohereRemoteSpeechProvider::new(opts, secrets);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        provider.start(tx, CancelToken::new()).await.unwrap();
+
+        // Update glossary while running so reconnect must carry the latest terms
+        provider
+            .update_glossary(vec![], vec!["Silfex".to_string()])
+            .await;
+
+        let mut saw_reconnecting = false;
+        let mut captions: Vec<(String, String)> = Vec::new();
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
+            match ev {
+                EngineEvent::Status {
+                    status: EngineStatus::Reconnecting,
+                    ..
+                } => {
+                    saw_reconnecting = true;
+                }
+                EngineEvent::Caption(u) => {
+                    for seg in u.segments {
+                        captions.push((seg.sentence_id, seg.source_text));
+                    }
+                    if captions.len() >= 2 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        assert!(saw_reconnecting);
+        assert_eq!(captions.len(), 2);
+        assert_eq!(captions[0].1, "First");
+        assert_eq!(captions[1].1, "AfterReconnect");
+        assert_ne!(
+            captions[0].0, captions[1].0,
+            "Reconnected session must use a distinct sentence_id prefix to avoid overwriting prior rows"
+        );
+        assert_eq!(provider.status(), EngineStatus::Running);
+
+        provider.stop().await;
+        assert_eq!(provider.status(), EngineStatus::Stopped);
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cohere_does_not_reconnect_on_admin_close_4002() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = ws.next().await; // config
+            let _ = ws
+                .send(Message::Close(Some(CloseFrame {
+                    code: CloseCode::from(4002u16),
+                    reason: "admin_disconnected".into(),
+                })))
+                .await;
+        });
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        secrets.set(KEY_REMOTE_SERVER_TOKEN, "valid-tok").unwrap();
+        let mut opts = CohereRemoteOptions::new(
+            format!("ws://127.0.0.1:{}/ws/transcribe", addr.port()),
+            "ko",
+            "ko",
+        );
+        opts.initial_backoff = Duration::from_millis(20);
+        opts.max_reconnect_attempts = 3;
+
+        let provider = CohereRemoteSpeechProvider::new(opts, secrets);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        provider.start(tx, CancelToken::new()).await.unwrap();
+
+        let mut saw_fault = false;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+            if let EngineEvent::Status {
+                status: EngineStatus::Faulted,
+                message,
+            } = ev
+            {
+                assert_eq!(message.as_deref(), Some(MSG_ADMIN_DISCONNECTED));
+                saw_fault = true;
+                break;
+            }
+            assert!(!matches!(
+                ev,
+                EngineEvent::Status {
+                    status: EngineStatus::Reconnecting,
+                    ..
+                }
+            ));
+        }
+        assert!(saw_fault);
     }
 }
