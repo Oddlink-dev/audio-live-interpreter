@@ -827,9 +827,12 @@ pub async fn open_meeting_folder(
             settings: None,
             resolved_minutes_dir: Some(path_str),
         }),
-        Err(_) => Ok(ActionResultDto::err(
-            "회의록 폴더를 탐색기에서 열지 못했습니다.",
-        )),
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to open meeting folder in explorer");
+            Ok(ActionResultDto::err(
+                "녹음·회의록 저장 폴더를 탐색기에서 열지 못했습니다.",
+            ))
+        }
     }
 }
 

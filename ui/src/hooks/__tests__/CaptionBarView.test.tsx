@@ -414,4 +414,12 @@ describe("CaptionBarView", () => {
 
     expect(viewport.scrollTop).toBe(276);
   });
+
+  it("invokes open_meeting_folder when clicking 폴더 열기 button", async () => {
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: "폴더 열기" }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("open_meeting_folder");
+    });
+  });
 });

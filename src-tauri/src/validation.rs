@@ -7,7 +7,7 @@ use url::{Host, Url};
 use zeroize::Zeroizing;
 
 pub const DEFAULT_SONIOX_MODEL: &str = "stt-rt-v6";
-pub const DEFAULT_REMOTE_SERVER_URL: &str = "ws://100.92.119.24:8790/ws/transcribe";
+pub const DEFAULT_REMOTE_SERVER_URL: &str = "wss://ali.oddlink.kr/ws/transcribe";
 pub const MIN_FONT_SIZE: f64 = 12.0;
 pub const MAX_FONT_SIZE: f64 = 40.0;
 pub const FONT_STEP: f64 = 2.0;
@@ -640,9 +640,13 @@ mod tests {
         assert!(try_normalize_websocket_url(Some("ws://100.127.255.254:8790/ws")).is_ok());
         // 100.128.0.1은 Tailscale 범위(100.64.0.0/10) 밖이므로 ws:// 차단
         assert!(try_normalize_websocket_url(Some("ws://100.128.0.1:8790/ws")).is_err());
-        // 빈 입력은 기본 사설 URL
+        // 빈 입력은 기본 원격 URL
         assert_eq!(
             try_normalize_websocket_url(Some("  ")).unwrap(),
+            DEFAULT_REMOTE_SERVER_URL
+        );
+        assert_eq!(
+            try_normalize_websocket_url(Some(DEFAULT_REMOTE_SERVER_URL)).unwrap(),
             DEFAULT_REMOTE_SERVER_URL
         );
     }

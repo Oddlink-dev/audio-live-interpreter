@@ -236,12 +236,13 @@ export function HeaderBar({
             </button>
             <button
               type="button"
+              aria-label="폴더 열기"
               onClick={onOpenMeetingFolder}
-              title="회의록 저장 폴더 열기"
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+              title="녹음(MP3)·회의록 저장 폴더 바로 열기"
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/15 cursor-pointer"
             >
-              <FolderOpen className="h-3.5 w-3.5 text-amber-300/80" />
-              <span>폴더</span>
+              <FolderOpen className="h-3.5 w-3.5 text-amber-300" />
+              <span>폴더 열기</span>
             </button>
           </div>
 

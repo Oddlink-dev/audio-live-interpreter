@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEve
 import {
   AlertCircle,
   BookMarked,
+  FolderOpen,
   GripVertical,
   Maximize2,
   Pin,
@@ -41,6 +42,7 @@ export interface CaptionBarViewProps {
   onSettingsUpdated?: (next: SettingsDto) => void;
   onStartNorthResize?: () => void;
   onOpenGlossary?: () => void;
+  onOpenMeetingFolder?: () => void;
   onQuickGlossaryAdd?: (wrong: string, correct: string) => Promise<void> | void;
 }
 
@@ -114,6 +116,7 @@ export function CaptionBarView({
   onSettingsUpdated,
   onStartNorthResize,
   onOpenGlossary,
+  onOpenMeetingFolder,
   onQuickGlossaryAdd,
 }: CaptionBarViewProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -208,6 +211,14 @@ export function CaptionBarView({
       return;
     }
     await tauriClient.openGlossaryWindow();
+  };
+
+  const handleOpenMeetingFolder = async () => {
+    if (onOpenMeetingFolder) {
+      onOpenMeetingFolder();
+      return;
+    }
+    await tauriClient.openMeetingFolder();
   };
 
   const glossaryCount =
@@ -569,6 +580,17 @@ export function CaptionBarView({
                   {glossaryCount}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              aria-label="폴더 열기"
+              onClick={() => void handleOpenMeetingFolder()}
+              title="녹음(MP3)·회의록 저장 폴더 바로 열기"
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/15 px-2 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+            >
+              <FolderOpen className="h-3 w-3" />
+              <span>폴더 열기</span>
             </button>
 
             <button

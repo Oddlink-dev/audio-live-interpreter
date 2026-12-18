@@ -430,6 +430,7 @@ export function App() {
         onChangeLanguages={(src, tgt) => void handleChangeLanguages(src, tgt)}
         onSettingsUpdated={(next) => setSettings(next)}
         onOpenGlossary={() => void handleOpenGlossary()}
+        onOpenMeetingFolder={() => void handleOpenMeetingFolder()}
         onQuickGlossaryAdd={handleQuickGlossaryAdd}
       />
     );

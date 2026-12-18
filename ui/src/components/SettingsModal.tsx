@@ -378,7 +378,7 @@ export function SettingsModal({
                       remoteServerUrl: e.target.value,
                     }))
                   }
-                  placeholder="ws://100.92.119.24:8790/ws/transcribe"
+                  placeholder="wss://ali.oddlink.kr/ws/transcribe"
                   className="w-full rounded-lg border border-slate-400/20 bg-[#111827] px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400/60"
                 />
                 <p className="mt-1 mb-0 text-[11px] text-slate-400">

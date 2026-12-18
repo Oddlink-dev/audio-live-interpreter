@@ -239,7 +239,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   sonioxModel: "stt-rt-v6",
   minutesFolderPath: null,
   autoRecord: true,
-  remoteServerUrl: "ws://100.92.119.24:8790/ws/transcribe",
+  remoteServerUrl: "wss://ali.oddlink.kr/ws/transcribe",
   glossaryEntries: [],
   glossaryHints: [],
 };
